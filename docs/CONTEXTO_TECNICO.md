@@ -47,6 +47,7 @@ hub_app/
 │       │   ├── layout_principal.dart          # Tela principal (continuidade, busca, filtros, lista)
 │       │   └── player_video_screen.dart       # Player embutido estilo YouTube (Stack + auto-hide + tela cheia real)
 │       └── widgets/
+│           ├── tela_boas_vindas.dart          # Landing Page de entrada (1º uso e recorrente, sem sidebar)
 │           ├── barra_janela_hub.dart          # Barra frameless integrada (DragToMoveArea + controles)
 │           ├── sidebar_hub.dart               # Sidebar compacta (Meus Cursos com %, Explorador, Anotações)
 │           ├── card_progresso_pasta.dart      # Card de progresso (X de Y aulas • Z%)
@@ -87,3 +88,4 @@ O aplicativo **nunca cria nem escreve arquivos** dentro das pastas de cursos do 
 - **ADR-001 / ADR-002 (2026-12-11)**: Sistema Operacional de 7 Papéis + Modo Diretor (Orquestrador Automático).
 - **ADR-003 (2026-12-11)**: Migração do progresso para armazenamento 100% interno (`hub_progresso.json`), eliminando `.progresso.json` nas pastas do usuário e `attrib +h`.
 - **ADR-004 (2026-12-11)**: Adoção de player embutido híbrido com `media_kit` (renderização software compatível no Windows) mantendo abertura externa opcional + janela frameless via `window_manager`.
+- **ADR-005 (2026-12-14)**: Adoção de Landing Page de Boas-Vindas (`tela_boas_vindas.dart`) em tela cheia sem sidebar na abertura do app, substituindo o redirecionamento imediato para a última pasta e oferecendo retomada direta no player ou abertura do módulo.

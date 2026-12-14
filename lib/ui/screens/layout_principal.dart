@@ -13,6 +13,7 @@ import '../widgets/card_progresso_pasta.dart';
 import '../widgets/dialogos_hub.dart';
 import '../widgets/item_arquivo.dart';
 import '../widgets/sidebar_hub.dart';
+import '../widgets/tela_boas_vindas.dart';
 import 'player_video_screen.dart';
 
 class LayoutPrincipal extends StatefulWidget {
@@ -37,12 +38,17 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   String? _caminhoRaiz;
   String? _caminhoPastaAtual;
   String? _nomePastaAtual;
+  String? _ultimaPastaSalva;
+  String? _ultimoCursoRaizSalvo;
   String? _ultimaAulaAberta;
+  String? _ultimaAulaValida;
   double _velocidadeReproducao = 1.0;
+  bool _inicializado = false;
 
   List<FileSystemEntity> _conteudoDaPasta = [];
   Map<String, DateTime> _datasModificacao = {};
   EstatisticasProgresso _estatisticasPastaAtual = EstatisticasProgresso.vazia;
+  EstatisticasProgresso? _estatisticasUltimaPasta;
   Map<String, EstatisticasProgresso> _estatisticasCursos = {};
   bool _carregandoPasta = false;
 
@@ -82,41 +88,109 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
 
     if (!mounted) return;
     final estado = resultados[3] as EstadoApp;
+
+    String? pastaValida;
+    if (estado.ultimaPastaAberta != null &&
+        await Directory(estado.ultimaPastaAberta!).exists()) {
+      pastaValida = estado.ultimaPastaAberta;
+    }
+
+    String? aulaValida;
+    if (estado.ultimaAulaAberta != null &&
+        await File(estado.ultimaAulaAberta!).exists()) {
+      aulaValida = estado.ultimaAulaAberta;
+    }
+
+    if (!mounted) return;
     setState(() {
       _anotacoesGlobais = resultados[0] as Map<String, String>;
       _meusCursos = resultados[1] as Map<String, String>;
       _progressoGlobal = resultados[2] as Map<String, ProgressoArquivo>;
+      _ultimaPastaSalva = pastaValida;
+      _ultimoCursoRaizSalvo = estado.ultimoCursoRaiz;
       _ultimaAulaAberta = estado.ultimaAulaAberta;
+      _ultimaAulaValida = aulaValida;
       _velocidadeReproducao = estado.velocidadeReproducao;
+      _inicializado = true;
     });
 
-    // Calcula estatísticas dos cursos na sidebar sem bloquear a UI
+    // Calcula estatísticas dos cursos e da última pasta em background (sem sair da Landing Page)
     _atualizarEstatisticasDosCursos();
-
-    // Retoma automaticamente a última pasta visitada (CA-1)
-    if (estado.ultimaPastaAberta != null &&
-        await Directory(estado.ultimaPastaAberta!).exists()) {
-      if (!mounted) return;
-      if (estado.ultimoCursoRaiz != null &&
-          ExploradorService.estaDentroDaRaiz(
-            estado.ultimaPastaAberta!,
-            estado.ultimoCursoRaiz!,
-          )) {
-        _caminhoRaiz = estado.ultimoCursoRaiz;
-      }
-      await _carregarPasta(estado.ultimaPastaAberta!, salvarEstado: false);
+    if (pastaValida != null) {
+      _atualizarEstatisticasUltimaPasta(pastaValida);
     }
+  }
+
+  Future<void> _atualizarEstatisticasUltimaPasta(String caminhoPasta) async {
+    final stats = await _explorador.calcularEstatisticasRecursivas(
+      caminhoPasta,
+      _progressoGlobal,
+    );
+    if (!mounted) return;
+    setState(() {
+      _estatisticasUltimaPasta = stats;
+    });
   }
 
   Future<void> _persistirEstadoAtual() async {
     await _armazenamento.salvarEstado(
       EstadoApp(
-        ultimaPastaAberta: _caminhoPastaAtual,
-        ultimoCursoRaiz: _caminhoRaiz,
+        ultimaPastaAberta: _caminhoPastaAtual ?? _ultimaPastaSalva,
+        ultimoCursoRaiz: _caminhoRaiz ?? _ultimoCursoRaizSalvo,
         ultimaAulaAberta: _ultimaAulaAberta,
         velocidadeReproducao: _velocidadeReproducao,
       ),
     );
+  }
+
+  Future<void> _retomarUltimaPasta() async {
+    final pasta = _ultimaPastaSalva;
+    if (pasta == null) return;
+    if (_ultimoCursoRaizSalvo != null &&
+        ExploradorService.estaDentroDaRaiz(pasta, _ultimoCursoRaizSalvo!)) {
+      _caminhoRaiz = _ultimoCursoRaizSalvo;
+    }
+    await _carregarPasta(pasta, salvarEstado: false);
+  }
+
+  Future<void> _retomarUltimaAula() async {
+    final aula = _ultimaAulaValida;
+    await _retomarUltimaPasta();
+    if (!mounted || aula == null) return;
+    _abrirAulaPadrao(aula);
+  }
+
+  void _irParaHome() {
+    _buscaController.clear();
+    setState(() {
+      _caminhoPastaAtual = null;
+      _nomePastaAtual = null;
+      _caminhoRaiz = null;
+      _conteudoDaPasta = [];
+      _filtroAtual = FiltroTipo.todos;
+      _filtroStatus = FiltroStatus.todos;
+      _termoBusca = '';
+    });
+    _atualizarEstatisticasDosCursos();
+    if (_ultimaPastaSalva != null) {
+      _atualizarEstatisticasUltimaPasta(_ultimaPastaSalva!);
+    }
+  }
+
+  String? _nomeUltimoCursoOuPasta() {
+    final pasta = _ultimaPastaSalva;
+    if (pasta == null) return null;
+    for (final entry in _meusCursos.entries) {
+      if (ExploradorService.estaDentroDaRaiz(pasta, entry.key)) {
+        final nomeSub = ExploradorService.nomeDoCaminho(pasta);
+        if (ExploradorService.normalizarCaminho(pasta) ==
+            ExploradorService.normalizarCaminho(entry.key)) {
+          return entry.value;
+        }
+        return '${entry.value} • $nomeSub';
+      }
+    }
+    return ExploradorService.nomeDoCaminho(pasta);
   }
 
   Future<void> _atualizarEstatisticasDosCursos() async {
@@ -297,6 +371,8 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       }
       _caminhoPastaAtual = carregado.caminhoNormalizado;
       _nomePastaAtual = carregado.nomePasta;
+      _ultimaPastaSalva = carregado.caminhoNormalizado;
+      _ultimoCursoRaizSalvo = _caminhoRaiz;
       _datasModificacao = carregado.datasModificacao;
       _conteudoDaPasta = ordenadas;
       _estatisticasPastaAtual =
@@ -445,6 +521,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   void _abrirArquivoNoSistema(String caminhoNorm) {
     setState(() {
       _ultimaAulaAberta = caminhoNorm;
+      _ultimaAulaValida = caminhoNorm;
     });
     _persistirEstadoAtual();
 
@@ -470,6 +547,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
 
     setState(() {
       _ultimaAulaAberta = caminhoVideoNorm;
+      _ultimaAulaValida = caminhoVideoNorm;
     });
     _persistirEstadoAtual();
 
@@ -489,7 +567,10 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
           onAbrirAnotacao: _abrirPainelAnotacao,
           onAbrirExterno: _abrirArquivoNoSistema,
           onAulaTrocada: (novoCaminho) {
-            setState(() => _ultimaAulaAberta = novoCaminho);
+            setState(() {
+              _ultimaAulaAberta = novoCaminho;
+              _ultimaAulaValida = novoCaminho;
+            });
             _persistirEstadoAtual();
           },
         ),
@@ -654,80 +735,6 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     );
   }
 
-  Widget _buildEstadoInicialVazio() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: Colors.blueAccent.withValues(alpha: 0.1),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.bookmark_add_outlined,
-                size: 48,
-                color: Colors.blueAccent,
-              ),
-            ),
-            const SizedBox(height: 20),
-            Text(
-              'HUB de Estudos',
-              style: GoogleFonts.inter(
-                fontSize: 24,
-                fontWeight: FontWeight.w600,
-                color: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Adicione um curso favorito ou abra uma pasta local para acompanhar seu progresso.',
-              style: TextStyle(color: Colors.white60, fontSize: 14),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 28),
-            Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              alignment: WrapAlignment.center,
-              children: [
-                ElevatedButton.icon(
-                  onPressed: _adicionarNovoCurso,
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Adicionar Curso'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.blueAccent,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                ),
-                OutlinedButton.icon(
-                  onPressed: _abrirDiretorio,
-                  icon: const Icon(Icons.folder_open_rounded, size: 18),
-                  label: const Text('Abrir Pasta Local'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white70,
-                    side: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildListaVazia() {
     final bool filtroAtivo = (_filtroAtual != FiltroTipo.todos ||
             _filtroStatus != FiltroStatus.todos ||
@@ -786,6 +793,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
 
   @override
   Widget build(BuildContext context) {
+    final bool exibindoHome = _caminhoPastaAtual == null;
     final arvore = ExploradorService.construirArvore(_caminhoRaiz, _caminhoPastaAtual);
     final listaExibicao = _explorador.filtrarEntidades(
       _conteudoDaPasta,
@@ -803,367 +811,394 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
         children: [
           BarraJanelaHub(
             corFundo: Theme.of(context).scaffoldBackgroundColor,
-            larguraFaixaEsquerda: 280,
-            corFaixaEsquerda: Theme.of(context).colorScheme.surface,
+            larguraFaixaEsquerda: exibindoHome ? null : 280,
+            corFaixaEsquerda: exibindoHome ? null : Theme.of(context).colorScheme.surface,
           ),
           Expanded(
-            child: Row(
-              children: [
-                SidebarHub(
-            meusCursos: _meusCursos,
-            estatisticasCursos: _estatisticasCursos,
-            arvore: arvore,
-            caminhoPastaAtual: _caminhoPastaAtual,
-            anotacoesGlobais: _anotacoesGlobais,
-            onAdicionarCurso: _adicionarNovoCurso,
-            onRemoverCurso: _removerCurso,
-            onSelecionarPasta: _carregarPasta,
-            onAbrirAnotacao: _abrirPainelAnotacao,
-            onAbrirDiretorioManual: _abrirDiretorio,
-          ),
-          Expanded(
-            child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              child: Column(
-                children: [
-                  if (_carregandoPasta)
-                    const LinearProgressIndicator(
-                      minHeight: 2,
-                      backgroundColor: Colors.transparent,
-                      valueColor: AlwaysStoppedAnimation<Color>(Colors.blueAccent),
-                    ),
-                  Expanded(
-                    child: _caminhoPastaAtual == null
-                        ? _buildEstadoInicialVazio()
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+            child: !_inicializado
+                ? ColoredBox(color: Theme.of(context).scaffoldBackgroundColor)
+                : AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 220),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    child: exibindoHome
+                        ? TelaBoasVindas(
+                            key: const ValueKey('home_landing'),
+                            meusCursos: _meusCursos,
+                            estatisticasCursos: _estatisticasCursos,
+                            anotacoesGlobais: _anotacoesGlobais,
+                            ultimaPastaValida: _ultimaPastaSalva,
+                            nomeUltimoCursoOuPasta: _nomeUltimoCursoOuPasta(),
+                            estatisticasUltimaPasta: _estatisticasUltimaPasta,
+                            ultimaAulaValida: _ultimaAulaValida,
+                            progressoUltimaAula: _ultimaAulaValida != null
+                                ? _progressoGlobal[_ultimaAulaValida!]
+                                : null,
+                            onRetomarAula: _retomarUltimaAula,
+                            onAbrirUltimaPasta: _retomarUltimaPasta,
+                            onSelecionarCurso: _carregarPasta,
+                            onAdicionarCurso: _adicionarNovoCurso,
+                            onAbrirDiretorio: _abrirDiretorio,
+                            onAbrirAnotacao: _abrirPainelAnotacao,
+                          )
+                        : Row(
+                            key: const ValueKey('explorador_cursos'),
                             children: [
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(32.0, 28.0, 32.0, 14.0),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        IconButton(
-                                          icon: Icon(
-                                            Icons.arrow_back_rounded,
-                                            color: _podeVoltar ? Colors.white70 : Colors.white24,
-                                          ),
-                                          tooltip: _podeVoltar ? 'Voltar nível' : 'Você está na raiz',
-                                          onPressed: _podeVoltar
-                                              ? () {
-                                                  final pastaPai =
-                                                      Directory(_caminhoPastaAtual!).parent.path;
-                                                  _carregarPasta(pastaPai);
-                                                }
-                                              : null,
-                                          style: IconButton.styleFrom(
-                                            backgroundColor: Colors.white.withValues(alpha: 0.06),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 16),
-                                        Expanded(
-                                          child: Text(
-                                            _nomePastaAtual!,
-                                            style: GoogleFonts.inter(
-                                              fontSize: 26,
-                                              fontWeight: FontWeight.bold,
-                                              color: Colors.white,
-                                            ),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                        SizedBox(
-                                          width: 220,
-                                          height: 36,
-                                          child: TextField(
-                                            controller: _buscaController,
-                                            onChanged: (valor) {
-                                              setState(() {
-                                                _termoBusca = valor;
-                                              });
-                                            },
-                                            style: const TextStyle(fontSize: 13, color: Colors.white),
-                                            decoration: InputDecoration(
-                                              hintText: 'Buscar nesta pasta...',
-                                              hintStyle: const TextStyle(color: Colors.white54, fontSize: 12.5),
-                                              prefixIcon: const Icon(Icons.search_rounded, size: 17, color: Colors.white54),
-                                              suffixIcon: _termoBusca.isNotEmpty
-                                                  ? IconButton(
-                                                      icon: const Icon(Icons.close_rounded, size: 15, color: Colors.white54),
-                                                      onPressed: () {
-                                                        _buscaController.clear();
-                                                        setState(() => _termoBusca = '');
-                                                      },
-                                                      tooltip: 'Limpar busca',
-                                                    )
-                                                  : null,
-                                              filled: true,
-                                              fillColor: Colors.white.withValues(alpha: 0.06),
-                                              contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 10),
-                                              border: OutlineInputBorder(
-                                                borderRadius: BorderRadius.circular(8),
-                                                borderSide: BorderSide.none,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 10),
-                                        PopupMenuButton<CriterioOrdenacao>(
-                                          tooltip: 'Ordenar por',
-                                          color: Theme.of(context).colorScheme.surface,
-                                          onSelected: (CriterioOrdenacao criterio) {
-                                            setState(() {
-                                              _criterioAtual = criterio;
-                                              _reordenarLista();
-                                            });
-                                          },
-                                          itemBuilder: (BuildContext context) =>
-                                              <PopupMenuEntry<CriterioOrdenacao>>[
-                                            PopupMenuItem<CriterioOrdenacao>(
-                                              value: CriterioOrdenacao.nome,
-                                              child: Text(
-                                                'Nome',
-                                                style: TextStyle(
-                                                  color: _criterioAtual == CriterioOrdenacao.nome
-                                                      ? Colors.blueAccent
-                                                      : Colors.white,
-                                                  fontWeight: _criterioAtual == CriterioOrdenacao.nome
-                                                      ? FontWeight.bold
-                                                      : FontWeight.normal,
-                                                ),
-                                              ),
-                                            ),
-                                            PopupMenuItem<CriterioOrdenacao>(
-                                              value: CriterioOrdenacao.data,
-                                              child: Text(
-                                                'Data de Modificação',
-                                                style: TextStyle(
-                                                  color: _criterioAtual == CriterioOrdenacao.data
-                                                      ? Colors.blueAccent
-                                                      : Colors.white,
-                                                  fontWeight: _criterioAtual == CriterioOrdenacao.data
-                                                      ? FontWeight.bold
-                                                      : FontWeight.normal,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 12,
-                                              vertical: 8,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: Colors.white.withValues(alpha: 0.06),
-                                              borderRadius: BorderRadius.circular(8),
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                const Icon(
-                                                  Icons.sort_rounded,
-                                                  color: Colors.white70,
-                                                  size: 18,
-                                                ),
-                                                const SizedBox(width: 6),
-                                                Text(
-                                                  rotuloOrdenacao,
-                                                  style: GoogleFonts.inter(
-                                                    color: Colors.white70,
-                                                    fontSize: 13,
-                                                    fontWeight: FontWeight.w500,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Tooltip(
-                                          message: _ordemCrescente
-                                              ? 'Ordem crescente (clique para inverter)'
-                                              : 'Ordem decrescente (clique para inverter)',
-                                          child: IconButton(
-                                            icon: Icon(
-                                              _ordemCrescente
-                                                  ? Icons.arrow_downward_rounded
-                                                  : Icons.arrow_upward_rounded,
-                                              color: Colors.white70,
-                                              size: 18,
-                                            ),
-                                            style: IconButton.styleFrom(
-                                              backgroundColor: Colors.white.withValues(alpha: 0.06),
-                                            ),
-                                            onPressed: () {
-                                              setState(() {
-                                                _ordemCrescente = !_ordemCrescente;
-                                                _reordenarLista();
-                                              });
-                                            },
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 16),
-                                    Wrap(
-                                      spacing: 8,
-                                      runSpacing: 8,
-                                      crossAxisAlignment: WrapCrossAlignment.center,
-                                      children: [
-                                        _buildFiltroPill(
-                                          texto: 'Todos',
-                                          icone: Icons.apps_rounded,
-                                          isSelected: _filtroAtual == FiltroTipo.todos,
-                                          onTap: () => setState(() => _filtroAtual = FiltroTipo.todos),
-                                        ),
-                                        _buildFiltroPill(
-                                          texto: 'Vídeos',
-                                          icone: Icons.play_circle_outline_rounded,
-                                          isSelected: _filtroAtual == FiltroTipo.videos,
-                                          onTap: () => setState(() => _filtroAtual = FiltroTipo.videos),
-                                        ),
-                                        _buildFiltroPill(
-                                          texto: 'Textos',
-                                          icone: Icons.picture_as_pdf_outlined,
-                                          isSelected: _filtroAtual == FiltroTipo.textos,
-                                          onTap: () => setState(() => _filtroAtual = FiltroTipo.textos),
-                                        ),
-                                        Container(
-                                          width: 1,
-                                          height: 20,
-                                          margin: const EdgeInsets.symmetric(horizontal: 4),
-                                          color: Colors.white12,
-                                        ),
-                                        _buildFiltroPill(
-                                          texto: 'Qualquer status',
-                                          isSelected: _filtroStatus == FiltroStatus.todos,
-                                          onTap: () => setState(() => _filtroStatus = FiltroStatus.todos),
-                                        ),
-                                        _buildFiltroPill(
-                                          texto: 'Não assistidas',
-                                          isSelected: _filtroStatus == FiltroStatus.naoAssistidas,
-                                          onTap: () => setState(() => _filtroStatus = FiltroStatus.naoAssistidas),
-                                        ),
-                                        _buildFiltroPill(
-                                          texto: 'Em andamento',
-                                          isSelected: _filtroStatus == FiltroStatus.emAndamento,
-                                          onTap: () => setState(() => _filtroStatus = FiltroStatus.emAndamento),
-                                        ),
-                                        _buildFiltroPill(
-                                          texto: 'Concluídas',
-                                          isSelected: _filtroStatus == FiltroStatus.concluidas,
-                                          onTap: () => setState(() => _filtroStatus = FiltroStatus.concluidas),
-                                        ),
-                                      ],
-                                    ),
-                                    if (_estatisticasPastaAtual.temArquivos) ...[
-                                      const SizedBox(height: 18),
-                                      CardProgressoPasta(estatisticas: _estatisticasPastaAtual),
-                                    ],
-                                    if (proximaAula != null) ...[
-                                      const SizedBox(height: 12),
-                                      _buildBannerContinuar(proximaAula),
-                                    ],
-                                  ],
-                                ),
+                              SidebarHub(
+                                meusCursos: _meusCursos,
+                                estatisticasCursos: _estatisticasCursos,
+                                arvore: arvore,
+                                caminhoPastaAtual: _caminhoPastaAtual,
+                                anotacoesGlobais: _anotacoesGlobais,
+                                onAdicionarCurso: _adicionarNovoCurso,
+                                onRemoverCurso: _removerCurso,
+                                onSelecionarPasta: _carregarPasta,
+                                onAbrirAnotacao: _abrirPainelAnotacao,
+                                onAbrirDiretorioManual: _abrirDiretorio,
+                                onIrParaHome: _irParaHome,
                               ),
                               Expanded(
-                                child: listaExibicao.isEmpty
-                                    ? _buildListaVazia()
-                                    : ListView.builder(
-                                        padding: const EdgeInsets.symmetric(horizontal: 32.0),
-                                        itemCount: listaExibicao.length,
-                                        itemBuilder: (context, index) {
-                                          final arquivo = listaExibicao[index];
-                                          final caminhoNorm =
-                                              ExploradorService.normalizarCaminho(arquivo.path);
-                                          final nomeArquivoCompleto =
-                                              ExploradorService.nomeDoCaminho(caminhoNorm);
-                                          final isPasta = arquivo is Directory;
-
-                                          double progressoReal = 0.0;
-                                          bool concluidoReal = false;
-                                          ProgressoArquivo registroArquivo = ProgressoArquivo.zerado;
-
-                                          if (isPasta) {
-                                            final statsFilha =
-                                                _explorador.obterEstatisticaEmCache(caminhoNorm) ??
-                                                    EstatisticasProgresso.vazia;
-                                            progressoReal = statsFilha.progressoMedio;
-                                            concluidoReal = statsFilha.concluido;
-                                          } else {
-                                            registroArquivo =
-                                                _progressoGlobal[caminhoNorm] ??
-                                                    ProgressoArquivo.zerado;
-                                            progressoReal = registroArquivo.progresso;
-                                            concluidoReal = registroArquivo.concluido;
-                                          }
-
-                                          return ItemArquivo(
-                                            nomeCompleto: nomeArquivoCompleto,
-                                            nomeExibicao: isPasta
-                                                ? nomeArquivoCompleto
-                                                : ExploradorService.limparExtensao(
-                                                    nomeArquivoCompleto,
-                                                  ),
-                                            isPasta: isPasta,
-                                            eVideo: ExploradorService.eVideo(nomeArquivoCompleto),
-                                            eTexto: ExploradorService.eTexto(nomeArquivoCompleto),
-                                            progresso: progressoReal,
-                                            concluido: concluidoReal,
-                                            temAnotacao:
-                                                _anotacoesGlobais.containsKey(caminhoNorm),
-                                            onTap: isPasta
-                                                ? () => _carregarPasta(caminhoNorm)
-                                                : () => _abrirAulaPadrao(caminhoNorm),
-                                            onAbrirExterno: (!isPasta &&
-                                                    ExploradorService.eVideo(nomeArquivoCompleto))
-                                                ? () => _abrirArquivoNoSistema(caminhoNorm)
-                                                : null,
-                                            onEditProgresso: isPasta
-                                                ? null
-                                                : () => _abrirPainelProgresso(
-                                                      caminhoNorm,
-                                                      nomeArquivoCompleto,
-                                                      registroArquivo,
-                                                    ),
-                                            onToggleConcluido: isPasta
-                                                ? null
-                                                : () => _atualizarProgresso(
-                                                      caminhoNorm,
-                                                      ProgressoArquivo(
-                                                        progresso: concluidoReal ? 0.0 : 1.0,
-                                                        concluido: !concluidoReal,
+                                child: Container(
+                                  color: Theme.of(context).scaffoldBackgroundColor,
+                                  child: Column(
+                                    children: [
+                                      if (_carregandoPasta)
+                                        const LinearProgressIndicator(
+                                          minHeight: 2,
+                                          backgroundColor: Colors.transparent,
+                                          valueColor: AlwaysStoppedAnimation<Color>(Colors.blueAccent),
+                                        ),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Padding(
+                                              padding: const EdgeInsets.fromLTRB(32.0, 28.0, 32.0, 14.0),
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Row(
+                                                    children: [
+                                                      IconButton(
+                                                        icon: Icon(
+                                                          Icons.arrow_back_rounded,
+                                                          color: _podeVoltar ? Colors.white70 : Colors.white24,
+                                                        ),
+                                                        tooltip: _podeVoltar ? 'Voltar nível' : 'Você está na raiz',
+                                                        onPressed: _podeVoltar
+                                                            ? () {
+                                                                final pastaPai =
+                                                                    Directory(_caminhoPastaAtual!).parent.path;
+                                                                _carregarPasta(pastaPai);
+                                                              }
+                                                            : null,
+                                                        style: IconButton.styleFrom(
+                                                          backgroundColor: Colors.white.withValues(alpha: 0.06),
+                                                        ),
                                                       ),
+                                                      const SizedBox(width: 16),
+                                                      Expanded(
+                                                        child: Text(
+                                                          _nomePastaAtual!,
+                                                          style: GoogleFonts.inter(
+                                                            fontSize: 26,
+                                                            fontWeight: FontWeight.bold,
+                                                            color: Colors.white,
+                                                          ),
+                                                          overflow: TextOverflow.ellipsis,
+                                                        ),
+                                                      ),
+                                                      SizedBox(
+                                                        width: 220,
+                                                        height: 36,
+                                                        child: TextField(
+                                                          controller: _buscaController,
+                                                          onChanged: (valor) {
+                                                            setState(() {
+                                                              _termoBusca = valor;
+                                                            });
+                                                          },
+                                                          style: const TextStyle(fontSize: 13, color: Colors.white),
+                                                          decoration: InputDecoration(
+                                                            hintText: 'Buscar nesta pasta...',
+                                                            hintStyle: const TextStyle(color: Colors.white54, fontSize: 12.5),
+                                                            prefixIcon: const Icon(Icons.search_rounded, size: 17, color: Colors.white54),
+                                                            suffixIcon: _termoBusca.isNotEmpty
+                                                                ? IconButton(
+                                                                    icon: const Icon(Icons.close_rounded, size: 15, color: Colors.white54),
+                                                                    onPressed: () {
+                                                                      _buscaController.clear();
+                                                                      setState(() => _termoBusca = '');
+                                                                    },
+                                                                    tooltip: 'Limpar busca',
+                                                                  )
+                                                                : null,
+                                                            filled: true,
+                                                            fillColor: Colors.white.withValues(alpha: 0.06),
+                                                            contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 10),
+                                                            border: OutlineInputBorder(
+                                                              borderRadius: BorderRadius.circular(8),
+                                                              borderSide: BorderSide.none,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 10),
+                                                      PopupMenuButton<CriterioOrdenacao>(
+                                                        tooltip: 'Ordenar por',
+                                                        color: Theme.of(context).colorScheme.surface,
+                                                        onSelected: (CriterioOrdenacao criterio) {
+                                                          setState(() {
+                                                            _criterioAtual = criterio;
+                                                            _reordenarLista();
+                                                          });
+                                                        },
+                                                        itemBuilder: (BuildContext context) =>
+                                                            <PopupMenuEntry<CriterioOrdenacao>>[
+                                                          PopupMenuItem<CriterioOrdenacao>(
+                                                            value: CriterioOrdenacao.nome,
+                                                            child: Text(
+                                                              'Nome',
+                                                              style: TextStyle(
+                                                                color: _criterioAtual == CriterioOrdenacao.nome
+                                                                    ? Colors.blueAccent
+                                                                    : Colors.white,
+                                                                fontWeight: _criterioAtual == CriterioOrdenacao.nome
+                                                                    ? FontWeight.bold
+                                                                    : FontWeight.normal,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          PopupMenuItem<CriterioOrdenacao>(
+                                                            value: CriterioOrdenacao.data,
+                                                            child: Text(
+                                                              'Data de Modificação',
+                                                              style: TextStyle(
+                                                                color: _criterioAtual == CriterioOrdenacao.data
+                                                                    ? Colors.blueAccent
+                                                                    : Colors.white,
+                                                                fontWeight: _criterioAtual == CriterioOrdenacao.data
+                                                                    ? FontWeight.bold
+                                                                    : FontWeight.normal,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ],
+                                                        child: Container(
+                                                          padding: const EdgeInsets.symmetric(
+                                                            horizontal: 12,
+                                                            vertical: 8,
+                                                          ),
+                                                          decoration: BoxDecoration(
+                                                            color: Colors.white.withValues(alpha: 0.06),
+                                                            borderRadius: BorderRadius.circular(8),
+                                                          ),
+                                                          child: Row(
+                                                            mainAxisSize: MainAxisSize.min,
+                                                            children: [
+                                                              const Icon(
+                                                                Icons.sort_rounded,
+                                                                color: Colors.white70,
+                                                                size: 18,
+                                                              ),
+                                                              const SizedBox(width: 6),
+                                                              Text(
+                                                                rotuloOrdenacao,
+                                                                style: GoogleFonts.inter(
+                                                                  color: Colors.white70,
+                                                                  fontSize: 13,
+                                                                  fontWeight: FontWeight.w500,
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 8),
+                                                      Tooltip(
+                                                        message: _ordemCrescente
+                                                            ? 'Ordem crescente (clique para inverter)'
+                                                            : 'Ordem decrescente (clique para inverter)',
+                                                        child: IconButton(
+                                                          icon: Icon(
+                                                            _ordemCrescente
+                                                                ? Icons.arrow_downward_rounded
+                                                                : Icons.arrow_upward_rounded,
+                                                            color: Colors.white70,
+                                                            size: 18,
+                                                          ),
+                                                          style: IconButton.styleFrom(
+                                                            backgroundColor: Colors.white.withValues(alpha: 0.06),
+                                                          ),
+                                                          onPressed: () {
+                                                            setState(() {
+                                                              _ordemCrescente = !_ordemCrescente;
+                                                              _reordenarLista();
+                                                            });
+                                                          },
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 16),
+                                                  Wrap(
+                                                    spacing: 8,
+                                                    runSpacing: 8,
+                                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                                    children: [
+                                                      _buildFiltroPill(
+                                                        texto: 'Todos',
+                                                        icone: Icons.apps_rounded,
+                                                        isSelected: _filtroAtual == FiltroTipo.todos,
+                                                        onTap: () => setState(() => _filtroAtual = FiltroTipo.todos),
+                                                      ),
+                                                      _buildFiltroPill(
+                                                        texto: 'Vídeos',
+                                                        icone: Icons.play_circle_outline_rounded,
+                                                        isSelected: _filtroAtual == FiltroTipo.videos,
+                                                        onTap: () => setState(() => _filtroAtual = FiltroTipo.videos),
+                                                      ),
+                                                      _buildFiltroPill(
+                                                        texto: 'Textos',
+                                                        icone: Icons.picture_as_pdf_outlined,
+                                                        isSelected: _filtroAtual == FiltroTipo.textos,
+                                                        onTap: () => setState(() => _filtroAtual = FiltroTipo.textos),
+                                                      ),
+                                                      Container(
+                                                        width: 1,
+                                                        height: 20,
+                                                        margin: const EdgeInsets.symmetric(horizontal: 4),
+                                                        color: Colors.white12,
+                                                      ),
+                                                      _buildFiltroPill(
+                                                        texto: 'Qualquer status',
+                                                        isSelected: _filtroStatus == FiltroStatus.todos,
+                                                        onTap: () => setState(() => _filtroStatus = FiltroStatus.todos),
+                                                      ),
+                                                      _buildFiltroPill(
+                                                        texto: 'Não assistidas',
+                                                        isSelected: _filtroStatus == FiltroStatus.naoAssistidas,
+                                                        onTap: () => setState(() => _filtroStatus = FiltroStatus.naoAssistidas),
+                                                      ),
+                                                      _buildFiltroPill(
+                                                        texto: 'Em andamento',
+                                                        isSelected: _filtroStatus == FiltroStatus.emAndamento,
+                                                        onTap: () => setState(() => _filtroStatus = FiltroStatus.emAndamento),
+                                                      ),
+                                                      _buildFiltroPill(
+                                                        texto: 'Concluídas',
+                                                        isSelected: _filtroStatus == FiltroStatus.concluidas,
+                                                        onTap: () => setState(() => _filtroStatus = FiltroStatus.concluidas),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  if (_estatisticasPastaAtual.temArquivos) ...[
+                                                    const SizedBox(height: 18),
+                                                    CardProgressoPasta(estatisticas: _estatisticasPastaAtual),
+                                                  ],
+                                                  if (proximaAula != null) ...[
+                                                    const SizedBox(height: 12),
+                                                    _buildBannerContinuar(proximaAula),
+                                                  ],
+                                                ],
+                                              ),
+                                            ),
+                                            Expanded(
+                                              child: listaExibicao.isEmpty
+                                                  ? _buildListaVazia()
+                                                  : ListView.builder(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 32.0),
+                                                      itemCount: listaExibicao.length,
+                                                      itemBuilder: (context, index) {
+                                                        final arquivo = listaExibicao[index];
+                                                        final caminhoNorm =
+                                                            ExploradorService.normalizarCaminho(arquivo.path);
+                                                        final nomeArquivoCompleto =
+                                                            ExploradorService.nomeDoCaminho(caminhoNorm);
+                                                        final isPasta = arquivo is Directory;
+
+                                                        double progressoReal = 0.0;
+                                                        bool concluidoReal = false;
+                                                        ProgressoArquivo registroArquivo = ProgressoArquivo.zerado;
+
+                                                        if (isPasta) {
+                                                          final statsFilha =
+                                                              _explorador.obterEstatisticaEmCache(caminhoNorm) ??
+                                                                  EstatisticasProgresso.vazia;
+                                                          progressoReal = statsFilha.progressoMedio;
+                                                          concluidoReal = statsFilha.concluido;
+                                                        } else {
+                                                          registroArquivo =
+                                                              _progressoGlobal[caminhoNorm] ??
+                                                                  ProgressoArquivo.zerado;
+                                                          progressoReal = registroArquivo.progresso;
+                                                          concluidoReal = registroArquivo.concluido;
+                                                        }
+
+                                                        return ItemArquivo(
+                                                          nomeCompleto: nomeArquivoCompleto,
+                                                          nomeExibicao: isPasta
+                                                              ? nomeArquivoCompleto
+                                                              : ExploradorService.limparExtensao(
+                                                                  nomeArquivoCompleto,
+                                                                ),
+                                                          isPasta: isPasta,
+                                                          eVideo: ExploradorService.eVideo(nomeArquivoCompleto),
+                                                          eTexto: ExploradorService.eTexto(nomeArquivoCompleto),
+                                                          progresso: progressoReal,
+                                                          concluido: concluidoReal,
+                                                          temAnotacao:
+                                                              _anotacoesGlobais.containsKey(caminhoNorm),
+                                                          onTap: isPasta
+                                                              ? () => _carregarPasta(caminhoNorm)
+                                                              : () => _abrirAulaPadrao(caminhoNorm),
+                                                          onAbrirExterno: (!isPasta &&
+                                                                  ExploradorService.eVideo(nomeArquivoCompleto))
+                                                              ? () => _abrirArquivoNoSistema(caminhoNorm)
+                                                              : null,
+                                                          onEditProgresso: isPasta
+                                                              ? null
+                                                              : () => _abrirPainelProgresso(
+                                                                    caminhoNorm,
+                                                                    nomeArquivoCompleto,
+                                                                    registroArquivo,
+                                                                  ),
+                                                          onToggleConcluido: isPasta
+                                                              ? null
+                                                              : () => _atualizarProgresso(
+                                                                    caminhoNorm,
+                                                                    ProgressoArquivo(
+                                                                      progresso: concluidoReal ? 0.0 : 1.0,
+                                                                      concluido: !concluidoReal,
+                                                                    ),
+                                                                  ),
+                                                          onTogglePastaConcluida: isPasta
+                                                              ? () => _alternarConclusaoPasta(
+                                                                    caminhoNorm,
+                                                                    nomeArquivoCompleto,
+                                                                    !concluidoReal,
+                                                                  )
+                                                              : null,
+                                                          onEditAnotacao: isPasta
+                                                              ? null
+                                                              : () => _abrirPainelAnotacao(
+                                                                    caminhoNorm,
+                                                                    nomeArquivoCompleto,
+                                                                  ),
+                                                        );
+                                                      },
                                                     ),
-                                            onTogglePastaConcluida: isPasta
-                                                ? () => _alternarConclusaoPasta(
-                                                      caminhoNorm,
-                                                      nomeArquivoCompleto,
-                                                      !concluidoReal,
-                                                    )
-                                                : null,
-                                            onEditAnotacao: isPasta
-                                                ? null
-                                                : () => _abrirPainelAnotacao(
-                                                      caminhoNorm,
-                                                      nomeArquivoCompleto,
-                                                    ),
-                                          );
-                                        },
+                                            ),
+                                          ],
+                                        ),
                                       ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ],
                           ),
                   ),
-                ],
-              ),
-            ),
-          ),
-        ],
-            ),
           ),
         ],
       ),

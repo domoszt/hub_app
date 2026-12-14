@@ -16,6 +16,7 @@ class SidebarHub extends StatelessWidget {
   final ValueChanged<String> onSelecionarPasta;
   final void Function(String caminho, String nomeArquivo) onAbrirAnotacao;
   final VoidCallback onAbrirDiretorioManual;
+  final VoidCallback? onIrParaHome;
 
   const SidebarHub({
     super.key,
@@ -29,6 +30,7 @@ class SidebarHub extends StatelessWidget {
     required this.onSelecionarPasta,
     required this.onAbrirAnotacao,
     required this.onAbrirDiretorioManual,
+    this.onIrParaHome,
   });
 
   @override
@@ -41,20 +43,37 @@ class SidebarHub extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(24.0, 24.0, 24.0, 20.0),
-              child: Row(
-                children: [
-                  const Icon(Icons.dashboard_rounded, color: Colors.blueAccent),
-                  const SizedBox(width: 12),
-                  Text(
-                    'HUB',
-                    style: GoogleFonts.inter(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
+              padding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 14.0),
+              child: Tooltip(
+                message: 'Voltar para a tela inicial',
+                child: InkWell(
+                  onTap: onIrParaHome,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 8.0),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.dashboard_rounded, color: Colors.blueAccent),
+                        const SizedBox(width: 12),
+                        Text(
+                          'HUB',
+                          style: GoogleFonts.inter(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const Spacer(),
+                        if (onIrParaHome != null)
+                          const Icon(
+                            Icons.home_rounded,
+                            size: 17,
+                            color: Colors.white54,
+                          ),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ),
             ),
 

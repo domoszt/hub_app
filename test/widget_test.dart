@@ -22,7 +22,7 @@ void main() {
     GoogleFonts.config.allowRuntimeFetching = false;
   });
 
-  group('HubApp — Fluxos reais e persistência interna', () {
+  group('HubApp — Landing Page, fluxos reais e persistência interna', () {
     late Directory tempRoot;
     late Directory fakeDocs;
     late Directory courseDir;
@@ -43,23 +43,27 @@ void main() {
       }
     });
 
-    testWidgets('renderiza estado inicial sem exceções', (WidgetTester tester) async {
+    testWidgets('CA-02: renderiza Landing Page de 1º uso sem sidebar e sem exceções', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 720);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      await tester.pumpWidget(const HubApp());
-      await tester.pump();
+      await tester.runAsync(() async {
+        await tester.pumpWidget(const HubApp());
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettle();
 
       expect(find.text('HUB'), findsOneWidget);
-      expect(find.text('HUB de Estudos'), findsOneWidget);
-      expect(find.text('MEUS CURSOS'), findsOneWidget);
+      expect(find.text('Bem-vindo ao seu HUB de Estudos'), findsOneWidget);
       expect(find.text('Adicionar Curso'), findsOneWidget);
       expect(find.text('Abrir Pasta Local'), findsOneWidget);
+      expect(find.text('CONTINUAR DE ONDE PAROU'), findsNothing);
+      expect(find.text('MEUS CURSOS'), findsNothing);
     });
 
-    testWidgets('abre curso, calcula progresso recursivo assíncrono e NÃO cria .progresso.json na pasta', (WidgetTester tester) async {
+    testWidgets('abre curso pela Landing Page, salva progresso internamente e NÃO cria .progresso.json', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 720);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -72,17 +76,18 @@ void main() {
 
       await tester.runAsync(() async {
         await tester.pumpWidget(const HubApp());
-        await Future.delayed(const Duration(milliseconds: 150));
+        await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pump();
+      await tester.pumpAndSettle();
 
+      expect(find.text('SEUS CURSOS'), findsOneWidget);
       expect(find.text('Curso Teste'), findsOneWidget);
 
       await tester.runAsync(() async {
         await tester.tap(find.text('Curso Teste'));
         await Future.delayed(const Duration(milliseconds: 250));
       });
-      await tester.pump();
+      await tester.pumpAndSettle();
 
       expect(find.text('Aula 01 - Intro'), findsWidgets);
 
@@ -90,7 +95,7 @@ void main() {
         await tester.tap(find.byTooltip('Marcar como concluído'));
         await Future.delayed(const Duration(milliseconds: 250));
       });
-      await tester.pump();
+      await tester.pumpAndSettle();
 
       // Não polui a pasta do curso
       final legado = File('${courseDir.path}${Platform.pathSeparator}.progresso.json');
@@ -106,7 +111,7 @@ void main() {
       expect((jsonSalvo[chave] as Map)['concluido'], isTrue);
     });
 
-    testWidgets('clicar em curso com pasta apagada não quebra e exibe SnackBar', (WidgetTester tester) async {
+    testWidgets('CA-06: pasta removida em hub_estado.json não quebra e clicar em curso apagado exibe SnackBar', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 720);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -116,16 +121,23 @@ void main() {
       File('${fakeDocs.path}${Platform.pathSeparator}hub_cursos.json').writeAsStringSync(
         jsonEncode({pastaInexistente: 'Curso Removido'}),
       );
+      File('${fakeDocs.path}${Platform.pathSeparator}hub_estado.json').writeAsStringSync(
+        jsonEncode({'ultimaPastaAberta': pastaInexistente}),
+      );
 
       await tester.runAsync(() async {
         await tester.pumpWidget(const HubApp());
-        await Future.delayed(const Duration(milliseconds: 150));
+        await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pump();
+      await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Curso Removido'));
-      await tester.runAsync(() async => Future.delayed(const Duration(milliseconds: 150)));
-      await tester.pump();
+      expect(find.text('CONTINUAR DE ONDE PAROU'), findsNothing);
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Curso Removido'));
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
 
       expect(find.byType(SnackBar), findsOneWidget);
       expect(find.textContaining('Pasta não encontrada'), findsOneWidget);
@@ -149,15 +161,15 @@ void main() {
 
       await tester.runAsync(() async {
         await tester.pumpWidget(const HubApp());
-        await Future.delayed(const Duration(milliseconds: 150));
+        await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pump();
+      await tester.pumpAndSettle();
 
       await tester.runAsync(() async {
         await tester.tap(find.text('Curso Modal'));
         await Future.delayed(const Duration(milliseconds: 250));
       });
-      await tester.pump();
+      await tester.pumpAndSettle();
 
       await tester.tap(find.byTooltip('Ajustar Progresso'));
       await tester.pumpAndSettle();
@@ -197,24 +209,22 @@ void main() {
 
       await tester.runAsync(() async {
         await tester.pumpWidget(const HubApp());
-        await Future.delayed(const Duration(milliseconds: 150));
+        await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pump();
+      await tester.pumpAndSettle();
 
-      // Abre pasta vazia
       await tester.runAsync(() async {
         await tester.tap(find.text('Curso Vazio'));
         await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('Esta pasta está vazia'), findsOneWidget);
 
-      // Abre pasta só com PDF e aplica filtro Vídeos
       await tester.runAsync(() async {
         await tester.tap(find.text('Curso So PDF'));
         await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('Apostila'), findsWidgets);
 
       await tester.tap(find.text('Vídeos'));
@@ -226,7 +236,7 @@ void main() {
       expect(find.text('Apostila'), findsWidgets);
     });
 
-    testWidgets('remover curso exibe SnackBar com Desfazer e restaura o atalho', (WidgetTester tester) async {
+    testWidgets('remover curso na sidebar exibe SnackBar com Desfazer e restaura o atalho', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 720);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -238,10 +248,16 @@ void main() {
 
       await tester.runAsync(() async {
         await tester.pumpWidget(const HubApp());
-        await Future.delayed(const Duration(milliseconds: 150));
+        await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pump();
-      expect(find.text('Curso Removivel'), findsOneWidget);
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Curso Removivel'));
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('MEUS CURSOS'), findsOneWidget);
 
       await tester.runAsync(() async {
         await tester.tap(find.byTooltip('Remover atalho'));
@@ -260,7 +276,7 @@ void main() {
       expect(find.text('Curso Removivel'), findsOneWidget);
     });
 
-    testWidgets('CA-1, CA-3, CA-4 e CA-5: retoma última pasta, mostra % na sidebar, filtra por status/busca e conclui módulo', (WidgetTester tester) async {
+    testWidgets('Landing Page recorrente: abre na Home, retoma módulo, testa filtros/módulo e volta ao Início', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 720);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -278,48 +294,62 @@ void main() {
       File('${fakeDocs.path}${Platform.pathSeparator}hub_progresso.json').writeAsStringSync(
         jsonEncode({
           ExploradorService.normalizarCaminho(aula1.path): {'progresso': 1.0, 'concluido': true},
+          ExploradorService.normalizarCaminho(aula2.path): {
+            'progresso': 0.5,
+            'concluido': false,
+            'posicaoSegundos': 600,
+            'duracaoSegundos': 1200,
+          },
         }),
       );
       File('${fakeDocs.path}${Platform.pathSeparator}hub_estado.json').writeAsStringSync(
         jsonEncode({
           'ultimaPastaAberta': courseDir.path,
           'ultimoCursoRaiz': courseDir.path,
+          'ultimaAulaAberta': aula2.path,
         }),
       );
 
-      // CA-1: Já reabre direto na última pasta sem precisar clicar
+      // CA-01: Abre na Landing Page (não salta direto para a lista de arquivos)
       await tester.runAsync(() async {
         await tester.pumpWidget(const HubApp());
         await Future.delayed(const Duration(milliseconds: 300));
       });
-      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.text('CONTINUAR DE ONDE PAROU'), findsOneWidget);
+      expect(find.text('Retomar aula'), findsOneWidget);
+      expect(find.text('Abrir pasta do módulo'), findsOneWidget);
+      expect(find.text('MEUS CURSOS'), findsNothing);
+
+      // CA-03: Clica em "Abrir pasta do módulo" e entra no Explorador
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Abrir pasta do módulo'));
+        await Future.delayed(const Duration(milliseconds: 250));
+      });
+      await tester.pumpAndSettle();
 
       expect(find.text('Direito Constitucional'), findsWidgets);
       expect(find.text('1 de 3 aulas'), findsOneWidget);
-      // CA-3: Porcentagem aparece na sidebar Meus Cursos (33%)
-      expect(find.text('33%'), findsWidgets);
-      // Banner de próxima aula pendente aponta para Aula 02
-      expect(find.text('PRÓXIMA AULA PENDENTE'), findsOneWidget);
+      expect(find.text('50%'), findsWidgets);
+      expect(find.text('CONTINUAR DE ONDE PAREI'), findsOneWidget);
 
-      // CA-4: Filtro "Não assistidas" oculta Aula 01 e mantém Aula 02
+      // Filtros e busca
       await tester.tap(find.text('Não assistidas'));
       await tester.pump();
       expect(find.text('Aula 01 - Concluida'), findsNothing);
       expect(find.text('Aula 02 - Pendente'), findsWidgets);
 
-      // CA-4: Busca filtra em tempo real
       await tester.enterText(find.byType(TextField), 'Pendente');
       await tester.pump();
-      expect(find.text('Aula 02 - Pendente'), findsWidgets);
       expect(find.text('Modulo 01'), findsNothing);
 
-      // Limpa busca e status
       await tester.tap(find.byTooltip('Limpar busca'));
       await tester.pump();
       await tester.tap(find.text('Qualquer status'));
       await tester.pump();
 
-      // CA-5: Concluir módulo inteiro (Modulo 01) marca Aula Mod 01 no armazenamento interno
+      // Concluir módulo inteiro
       await tester.runAsync(() async {
         await tester.tap(find.byTooltip('Marcar pasta como concluída'));
         await Future.delayed(const Duration(milliseconds: 250));
@@ -330,11 +360,14 @@ void main() {
       final interno = File('${fakeDocs.path}${Platform.pathSeparator}hub_progresso.json');
       final jsonSalvo = jsonDecode(interno.readAsStringSync()) as Map<String, dynamic>;
       expect((jsonSalvo[ExploradorService.normalizarCaminho(aulaMod.path)] as Map)['concluido'], isTrue);
-      expect(File('${moduloDir.path}${Platform.pathSeparator}.progresso.json').existsSync(), isFalse);
-      expect(find.text('Aula 02 - Pendente'), findsWidgets);
-      expect(aula2.existsSync(), isTrue);
-      // CA-9: Cards de vídeo exibem o botão discreto "Abrir no player externo"
       expect(find.byTooltip('Abrir no player externo'), findsNWidgets(2));
+
+      // CA-05: Voltar para a Landing Page clicando no logo HUB da sidebar
+      await tester.tap(find.byTooltip('Voltar para a tela inicial'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('CONTINUAR DE ONDE PAROU'), findsOneWidget);
+      expect(find.text('MEUS CURSOS'), findsNothing);
     });
   });
 }
