@@ -10,7 +10,6 @@ import 'package:window_manager/window_manager.dart';
 
 import '../../models/progresso_arquivo.dart';
 import '../../services/explorador_service.dart';
-import '../widgets/barra_janela_hub.dart';
 
 /// Tela do Player Embutido Híbrido do HUB App (`media_kit` / `libmpv`).
 /// Layout estilo YouTube: vídeo ocupa 100% da tela de ponta a ponta e os
@@ -23,7 +22,12 @@ class PlayerVideoScreen extends StatefulWidget {
   final double velocidadeInicial;
   final Future<void> Function(String caminho, ProgressoArquivo progresso) onProgressoAtualizado;
   final ValueChanged<double> onVelocidadeAlterada;
-  final Future<void> Function(String caminho, String nomeArquivo) onAbrirAnotacao;
+  final Future<void> Function(
+    String caminho,
+    String nomeArquivo, {
+    Duration? posicaoAtualVideo,
+    ValueChanged<Duration>? onPularParaTempo,
+  }) onAbrirAnotacao;
   final ValueChanged<String> onAbrirExterno;
   final ValueChanged<String> onAulaTrocada;
 
@@ -368,118 +372,138 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
             ],
           ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (!_modoCinema)
-              const BarraJanelaHub(corFundo: Colors.transparent),
-            Padding(
-              padding: EdgeInsets.fromLTRB(20, _modoCinema ? 16 : 6, 20, 22),
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
-                    tooltip: 'Voltar para a lista (Esc)',
+        child: DragToMoveArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 22),
+            child: Row(
+              children: [
+                Tooltip(
+                  message: 'Voltar para a lista (Esc)',
+                  child: TextButton.icon(
                     onPressed: _sairDoPlayer,
-                    style: IconButton.styleFrom(
-                      backgroundColor: Colors.black.withValues(alpha: 0.45),
+                    icon: const Icon(Icons.arrow_back_rounded, color: Colors.white, size: 18),
+                    label: Text(
+                      'Voltar',
+                      style: GoogleFonts.inter(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    style: TextButton.styleFrom(
+                      backgroundColor: Colors.black.withValues(alpha: 0.48),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        side: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _tituloAtual,
-                          style: GoogleFonts.inter(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _tituloAtual,
+                        style: GoogleFonts.inter(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
                         ),
-                        const SizedBox(height: 2),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Aula ${_indiceAtual + 1} de ${widget.playlistCaminhos.length}',
+                        style: GoogleFonts.inter(
+                          color: Colors.white70,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (registroAtual.concluido) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: Colors.green.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.green.withValues(alpha: 0.5)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.check_circle, color: Colors.green, size: 15),
+                        const SizedBox(width: 6),
                         Text(
-                          'Aula ${_indiceAtual + 1} de ${widget.playlistCaminhos.length}',
+                          'Concluída',
                           style: GoogleFonts.inter(
-                            color: Colors.white70,
+                            color: Colors.green,
                             fontSize: 12,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  if (registroAtual.concluido) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: Colors.green.withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: Colors.green.withValues(alpha: 0.5)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.check_circle, color: Colors.green, size: 15),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Concluída',
-                            style: GoogleFonts.inter(
-                              color: Colors.green,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                  ],
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      _timerOcultarControles?.cancel();
-                      await widget.onAbrirAnotacao(_caminhoAtual, _nomeArquivoAtual);
-                      if (mounted) {
-                        setState(() {});
-                        _focusNode.requestFocus();
-                        _agendarOcultacaoControles();
-                      }
-                    },
-                    icon: Icon(
-                      temNota ? Icons.note_alt_rounded : Icons.note_add_outlined,
-                      size: 16,
-                      color: temNota ? Colors.amber : Colors.white,
-                    ),
-                    label: Text(
-                      temNota ? 'Anotação' : 'Anotar',
-                      style: TextStyle(color: temNota ? Colors.amber : Colors.white),
+                  const SizedBox(width: 10),
+                ],
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    _timerOcultarControles?.cancel();
+                    await widget.onAbrirAnotacao(
+                      _caminhoAtual,
+                      _nomeArquivoAtual,
+                      posicaoAtualVideo: _posicao,
+                      onPularParaTempo: (tempo) {
+                        final alvo = _duracao.inSeconds > 0
+                            ? Duration(seconds: tempo.inSeconds.clamp(0, _duracao.inSeconds))
+                            : tempo;
+                        _player.seek(alvo);
+                      },
+                    );
+                    if (mounted) {
+                      setState(() {});
+                      _focusNode.requestFocus();
+                      _agendarOcultacaoControles();
+                    }
+                  },
+                  icon: Icon(
+                    temNota ? Icons.note_alt_rounded : Icons.note_add_outlined,
+                    size: 16,
+                    color: temNota ? Colors.amber : Colors.white,
+                  ),
+                  label: Text(
+                    temNota ? 'Anotação' : 'Anotar',
+                    style: TextStyle(color: temNota ? Colors.amber : Colors.white),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: Colors.black.withValues(alpha: 0.35),
+                    side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: 'Abrir no player externo',
+                  child: OutlinedButton.icon(
+                    onPressed: _abrirNoExterno,
+                    icon: const Icon(Icons.open_in_new_rounded, size: 15, color: Colors.white),
+                    label: const Text(
+                      'Player externo',
+                      style: TextStyle(color: Colors.white, fontSize: 12.5),
                     ),
                     style: OutlinedButton.styleFrom(
                       backgroundColor: Colors.black.withValues(alpha: 0.35),
                       side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Tooltip(
-                    message: 'Abrir no player externo',
-                    child: OutlinedButton.icon(
-                      onPressed: _abrirNoExterno,
-                      icon: const Icon(Icons.open_in_new_rounded, size: 15, color: Colors.white),
-                      label: const Text(
-                        'Player externo',
-                        style: TextStyle(color: Colors.white, fontSize: 12.5),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: Colors.black.withValues(alpha: 0.35),
-                        side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

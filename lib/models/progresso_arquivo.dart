@@ -109,6 +109,40 @@ String formatarDuracao(Duration duracao) {
   return '$mm:$ss';
 }
 
+final RegExp _regexMinutagem = RegExp(r'\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]');
+
+/// Extrai minutagens válidas no formato `[mm:ss]` ou `[hh:mm:ss]` de um texto,
+/// sem duplicatas e ordenadas cronologicamente.
+List<({String rotulo, Duration tempo})> extrairMinutagens(String texto) {
+  final encontrados = <int, ({String rotulo, Duration tempo})>{};
+
+  for (final match in _regexMinutagem.allMatches(texto)) {
+    final p1 = int.tryParse(match.group(1) ?? '');
+    final p2 = int.tryParse(match.group(2) ?? '');
+    final p3Str = match.group(3);
+    if (p1 == null || p2 == null) continue;
+
+    Duration? dur;
+    if (p3Str != null) {
+      final p3 = int.tryParse(p3Str);
+      if (p3 == null || p2 >= 60 || p3 >= 60) continue;
+      dur = Duration(hours: p1, minutes: p2, seconds: p3);
+    } else {
+      if (p2 >= 60) continue;
+      dur = Duration(minutes: p1, seconds: p2);
+    }
+
+    encontrados.putIfAbsent(
+      dur.inSeconds,
+      () => (rotulo: formatarDuracao(dur!), tempo: dur),
+    );
+  }
+
+  final lista = encontrados.values.toList()
+    ..sort((a, b) => a.tempo.compareTo(b.tempo));
+  return lista;
+}
+
 /// Estatísticas agregadas de progresso de uma pasta (somente arquivos de estudo).
 class EstatisticasProgresso {
   final double somaProgresso;

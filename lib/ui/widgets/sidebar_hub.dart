@@ -13,6 +13,7 @@ class SidebarHub extends StatelessWidget {
   final Map<String, String> anotacoesGlobais;
   final VoidCallback onAdicionarCurso;
   final ValueChanged<String> onRemoverCurso;
+  final ValueChanged<String>? onReapontarCurso;
   final ValueChanged<String> onSelecionarPasta;
   final void Function(String caminho, String nomeArquivo) onAbrirAnotacao;
   final VoidCallback onAbrirDiretorioManual;
@@ -27,6 +28,7 @@ class SidebarHub extends StatelessWidget {
     required this.anotacoesGlobais,
     required this.onAdicionarCurso,
     required this.onRemoverCurso,
+    this.onReapontarCurso,
     required this.onSelecionarPasta,
     required this.onAbrirAnotacao,
     required this.onAbrirDiretorioManual,
@@ -186,6 +188,22 @@ class SidebarHub extends StatelessWidget {
                               ),
                             ],
                             const SizedBox(width: 2),
+                            if (onReapontarCurso != null)
+                              Tooltip(
+                                message: 'Alterar pasta do curso',
+                                child: InkWell(
+                                  onTap: () => onReapontarCurso!(caminho),
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: const Padding(
+                                    padding: EdgeInsets.all(4.0),
+                                    child: Icon(
+                                      Icons.drive_file_move_outlined,
+                                      size: 14,
+                                      color: Colors.white54,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             Tooltip(
                               message: 'Remover atalho',
                               child: InkWell(

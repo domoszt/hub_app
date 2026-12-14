@@ -52,6 +52,22 @@ class ExploradorService {
     return p.equals(c, r) || p.isWithin(r, c);
   }
 
+  /// Se [caminho] estiver dentro de [raizAntiga] (ou for igual), substitui o prefixo
+  /// por [raizNova] preservando a estrutura relativa. Caso contrário, retorna `null`.
+  static String? remapearCaminho(
+    String caminho, {
+    required String raizAntiga,
+    required String raizNova,
+  }) {
+    final c = normalizarCaminho(caminho);
+    final antiga = normalizarCaminho(raizAntiga);
+    final nova = normalizarCaminho(raizNova);
+    if (!estaDentroDaRaiz(c, antiga)) return null;
+    if (p.equals(c, antiga)) return nova;
+    final relativo = p.relative(c, from: antiga);
+    return normalizarCaminho(p.join(nova, relativo));
+  }
+
   /// Remove extensão real de arquivo sem truncar pontos internos (ex.: `Aula 01 - Art. 5`).
   static String limparExtensao(String nome) {
     final ultimoPonto = nome.lastIndexOf('.');

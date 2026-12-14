@@ -19,11 +19,13 @@ import 'player_video_screen.dart';
 class LayoutPrincipal extends StatefulWidget {
   final ArmazenamentoService? armazenamentoService;
   final ExploradorService? exploradorService;
+  final Future<String?> Function({String? confirmButtonText})? selecionarPasta;
 
   const LayoutPrincipal({
     super.key,
     this.armazenamentoService,
     this.exploradorService,
+    this.selecionarPasta,
   });
 
   @override
@@ -211,7 +213,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   void _mostrarAviso(String mensagem, {SnackBarAction? action}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
+      ..removeCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           content: Text(mensagem),
@@ -221,12 +223,20 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       );
   }
 
+  Future<String?> _escolherDiretorio(String confirmButtonText) {
+    final custom = widget.selecionarPasta;
+    if (custom != null) {
+      return custom(confirmButtonText: confirmButtonText);
+    }
+    return getDirectoryPath(confirmButtonText: confirmButtonText);
+  }
+
   // =========================================================
   // CURSOS (FAVORITOS)
   // =========================================================
   Future<void> _adicionarNovoCurso() async {
-    final String? caminhoEscolhido = await getDirectoryPath(
-      confirmButtonText: 'Selecionar Pasta do Curso',
+    final String? caminhoEscolhido = await _escolherDiretorio(
+      'Selecionar Pasta do Curso',
     );
     if (caminhoEscolhido == null || !mounted) return;
 
@@ -247,6 +257,103 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       _mostrarAviso('Não foi possível salvar a lista de cursos.');
     }
     await _atualizarEstatisticasDosCursos();
+  }
+
+  /// Reaponta um curso movido para uma nova pasta no disco, migrando
+  /// automaticamente cursos, progresso, anotações e estado de retomada.
+  Future<void> _reapontarPastaCurso(String caminhoAntigo) async {
+    final antigaNorm = ExploradorService.normalizarCaminho(caminhoAntigo);
+    final nomeCurso = _meusCursos[antigaNorm];
+    if (nomeCurso == null) return;
+
+    final String? novoEscolhido = await _escolherDiretorio(
+      'Selecionar Nova Pasta do Curso',
+    );
+    if (novoEscolhido == null || !mounted) return;
+
+    final novaNorm = ExploradorService.normalizarCaminho(novoEscolhido);
+    if (novaNorm == antigaNorm) return;
+
+    // 1) Remapeia cursos mantendo a ordem original
+    final novosCursos = <String, String>{};
+    _meusCursos.forEach((k, v) {
+      if (k == antigaNorm) {
+        novosCursos[novaNorm] = nomeCurso;
+      } else {
+        novosCursos[k] = v;
+      }
+    });
+
+    // 2) Remapeia progresso interno
+    int aulasMigradas = 0;
+    final novoProgresso = <String, ProgressoArquivo>{};
+    _progressoGlobal.forEach((k, v) {
+      final remapeado = ExploradorService.remapearCaminho(
+        k,
+        raizAntiga: antigaNorm,
+        raizNova: novaNorm,
+      );
+      if (remapeado != null) {
+        novoProgresso[remapeado] = v;
+        aulasMigradas++;
+      } else {
+        novoProgresso[k] = v;
+      }
+    });
+
+    // 3) Remapeia anotações globais
+    int anotacoesMigradas = 0;
+    final novasAnotacoes = <String, String>{};
+    _anotacoesGlobais.forEach((k, v) {
+      final remapeado = ExploradorService.remapearCaminho(
+        k,
+        raizAntiga: antigaNorm,
+        raizNova: novaNorm,
+      );
+      if (remapeado != null) {
+        novasAnotacoes[remapeado] = v;
+        anotacoesMigradas++;
+      } else {
+        novasAnotacoes[k] = v;
+      }
+    });
+
+    // 4) Remapeia referências de navegação/estado
+    String? remapOpcional(String? alvo) {
+      if (alvo == null) return null;
+      return ExploradorService.remapearCaminho(
+            alvo,
+            raizAntiga: antigaNorm,
+            raizNova: novaNorm,
+          ) ??
+          alvo;
+    }
+
+    _explorador.invalidarCacheEstatisticas();
+    setState(() {
+      _meusCursos = novosCursos;
+      _progressoGlobal = novoProgresso;
+      _anotacoesGlobais = novasAnotacoes;
+      _caminhoRaiz = remapOpcional(_caminhoRaiz);
+      _ultimaPastaSalva = remapOpcional(_ultimaPastaSalva);
+      _ultimoCursoRaizSalvo = remapOpcional(_ultimoCursoRaizSalvo);
+      _ultimaAulaAberta = remapOpcional(_ultimaAulaAberta);
+      _ultimaAulaValida = remapOpcional(_ultimaAulaValida);
+    });
+
+    await Future.wait([
+      _armazenamento.salvarCursos(_meusCursos),
+      _armazenamento.salvarProgresso(_progressoGlobal),
+      _armazenamento.salvarAnotacoes(_anotacoesGlobais),
+      _persistirEstadoAtual(),
+    ]);
+
+    await _atualizarEstatisticasDosCursos();
+    await _carregarPasta(novaNorm);
+
+    _mostrarAviso(
+      'Pasta atualizada! $aulasMigradas ${aulasMigradas == 1 ? 'aula' : 'aulas'} e $anotacoesMigradas ${anotacoesMigradas == 1 ? 'anotação' : 'anotações'} preservadas.',
+    );
   }
 
   Future<void> _removerCurso(String caminho) async {
@@ -282,12 +389,19 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   // =========================================================
   // ANOTAÇÕES
   // =========================================================
-  Future<void> _abrirPainelAnotacao(String caminhoAbsoluto, String nomeExibicao) async {
+  Future<void> _abrirPainelAnotacao(
+    String caminhoAbsoluto,
+    String nomeExibicao, {
+    Duration? posicaoAtualVideo,
+    ValueChanged<Duration>? onPularParaTempo,
+  }) async {
     final chave = ExploradorService.normalizarCaminho(caminhoAbsoluto);
     final novoTexto = await mostrarDialogoAnotacao(
       context,
       nomeExibicao: nomeExibicao,
       textoInicial: _anotacoesGlobais[chave] ?? '',
+      posicaoAtualVideo: posicaoAtualVideo,
+      onPularParaTempo: onPularParaTempo,
     );
     if (novoTexto == null || !mounted) return;
 
@@ -315,8 +429,8 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   }
 
   Future<void> _abrirDiretorio() async {
-    final String? caminhoEscolhido = await getDirectoryPath(
-      confirmButtonText: 'Escolher Pasta Workspace',
+    final String? caminhoEscolhido = await _escolherDiretorio(
+      'Escolher Pasta Workspace',
     );
     if (caminhoEscolhido == null || !mounted) return;
 
@@ -344,7 +458,22 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       if (mounted && versaoAtual == _versaoCarregamento) {
         setState(() => _carregandoPasta = false);
       }
-      _mostrarAviso('Pasta não encontrada: $caminhoNorm');
+      String? cursoAssociado;
+      for (final chaveCurso in _meusCursos.keys) {
+        if (ExploradorService.estaDentroDaRaiz(caminhoNorm, chaveCurso)) {
+          cursoAssociado = chaveCurso;
+          break;
+        }
+      }
+      _mostrarAviso(
+        'Pasta não encontrada: $caminhoNorm',
+        action: cursoAssociado != null
+            ? SnackBarAction(
+                label: 'Reapontar pasta',
+                onPressed: () => _reapontarPastaCurso(cursoAssociado!),
+              )
+            : null,
+      );
       return;
     } catch (e) {
       debugPrint('Erro ao listar pasta: $e');
@@ -852,6 +981,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
                                 anotacoesGlobais: _anotacoesGlobais,
                                 onAdicionarCurso: _adicionarNovoCurso,
                                 onRemoverCurso: _removerCurso,
+                                onReapontarCurso: _reapontarPastaCurso,
                                 onSelecionarPasta: _carregarPasta,
                                 onAbrirAnotacao: _abrirPainelAnotacao,
                                 onAbrirDiretorioManual: _abrirDiretorio,

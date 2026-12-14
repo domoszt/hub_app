@@ -51,13 +51,40 @@ Future<String?> mostrarDialogoNomearCurso(
 }
 
 /// Exibe o diálogo para criar ou editar a anotação de um arquivo.
+/// Quando aberto a partir do player, permite inserir a minutagem atual (`[mm:ss]`)
+/// e clicar em qualquer minutagem salva para pular o vídeo para aquele segundo.
 /// Retorna o texto salvo ou `null` se cancelado.
 Future<String?> mostrarDialogoAnotacao(
   BuildContext context, {
   required String nomeExibicao,
   required String textoInicial,
+  Duration? posicaoAtualVideo,
+  ValueChanged<Duration>? onPularParaTempo,
 }) async {
   final controller = TextEditingController(text: textoInicial);
+
+  void inserirMinutagemAtual() {
+    if (posicaoAtualVideo == null) return;
+    final tag = '[${formatarDuracao(posicaoAtualVideo)}] ';
+    final texto = controller.text;
+    final selecao = controller.selection;
+    final pos = selecao.isValid && selecao.start >= 0
+        ? selecao.start
+        : texto.length;
+    final prefixoQuebra =
+        pos > 0 && texto[pos - 1] != '\n' && texto[pos - 1] != ' ' ? '\n' : '';
+    final insercao = '$prefixoQuebra$tag';
+    final novoTexto = texto.replaceRange(
+      pos,
+      selecao.isValid && selecao.end >= pos ? selecao.end : pos,
+      insercao,
+    );
+    controller.value = TextEditingValue(
+      text: novoTexto,
+      selection: TextSelection.collapsed(offset: pos + insercao.length),
+    );
+  }
+
   try {
     return await showDialog<String>(
       context: context,
@@ -76,25 +103,106 @@ Future<String?> mostrarDialogoAnotacao(
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (posicaoAtualVideo != null) ...[
+                const SizedBox(width: 10),
+                OutlinedButton.icon(
+                  onPressed: inserirMinutagemAtual,
+                  icon: const Icon(Icons.schedule_rounded, size: 15, color: Colors.amber),
+                  label: Text(
+                    '+ Marcar [${formatarDuracao(posicaoAtualVideo)}]',
+                    style: GoogleFonts.inter(
+                      color: Colors.amber,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(color: Colors.amber.withValues(alpha: 0.45)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                ),
+              ],
             ],
           ),
           content: SizedBox(
             width: 600,
-            child: TextField(
-              controller: controller,
-              maxLines: 15,
-              minLines: 5,
-              style: const TextStyle(fontSize: 14, color: Colors.white),
-              decoration: InputDecoration(
-                hintText: 'Digite seus resumos, gatilhos de revisão ou minutagem importante...',
-                hintStyle: const TextStyle(color: Colors.white38),
-                filled: true,
-                fillColor: Colors.black.withValues(alpha: 0.2),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide.none,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: controller,
+                  maxLines: 14,
+                  minLines: 5,
+                  style: const TextStyle(fontSize: 14, color: Colors.white),
+                  decoration: InputDecoration(
+                    hintText:
+                        'Digite seus resumos, gatilhos de revisão ou minutagens como [14:22]...',
+                    hintStyle: const TextStyle(color: Colors.white38),
+                    filled: true,
+                    fillColor: Colors.black.withValues(alpha: 0.2),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
                 ),
-              ),
+                if (onPularParaTempo != null)
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: controller,
+                    builder: (context, value, _) {
+                      final minutagens = extrairMinutagens(value.text);
+                      if (minutagens.isEmpty) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'MINUTAGENS CLICÁVEIS (PULAR NO VÍDEO)',
+                              style: GoogleFonts.inter(
+                                color: Colors.white54,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.9,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: minutagens.map((item) {
+                                return ActionChip(
+                                  avatar: const Icon(
+                                    Icons.play_arrow_rounded,
+                                    size: 16,
+                                    color: Colors.amber,
+                                  ),
+                                  label: Text(
+                                    item.rotulo,
+                                    style: GoogleFonts.inter(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                  backgroundColor: Colors.amber.withValues(alpha: 0.12),
+                                  side: BorderSide(color: Colors.amber.withValues(alpha: 0.35)),
+                                  onPressed: () {
+                                    Navigator.pop(context, controller.text);
+                                    onPularParaTempo(item.tempo);
+                                  },
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+              ],
             ),
           ),
           actions: [

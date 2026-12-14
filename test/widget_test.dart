@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hub_app/main.dart';
 import 'package:hub_app/services/explorador_service.dart';
+import 'package:hub_app/ui/screens/layout_principal.dart';
+import 'package:hub_app/ui/widgets/dialogos_hub.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 class _FakePathProvider extends PathProviderPlatform {
@@ -368,6 +370,123 @@ void main() {
 
       expect(find.text('CONTINUAR DE ONDE PAROU'), findsOneWidget);
       expect(find.text('MEUS CURSOS'), findsNothing);
+    });
+
+    testWidgets('mostrarDialogoAnotacao insere minutagem atual e pula ao clicar no chip', (WidgetTester tester) async {
+      Duration? tempoPulou;
+      String? textoRetornado;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () async {
+                  textoRetornado = await mostrarDialogoAnotacao(
+                    context,
+                    nomeExibicao: 'Aula 02 - Vetores.mp4',
+                    textoInicial: 'Resumo inicial',
+                    posicaoAtualVideo: const Duration(minutes: 14, seconds: 22),
+                    onPularParaTempo: (t) => tempoPulou = t,
+                  );
+                },
+                child: const Text('Abrir Modal'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Abrir Modal'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('+ Marcar [14:22]'), findsOneWidget);
+      await tester.tap(find.text('+ Marcar [14:22]'));
+      await tester.pump();
+
+      expect(find.text('14:22'), findsOneWidget);
+      await tester.tap(find.text('14:22'));
+      await tester.pumpAndSettle();
+
+      expect(tempoPulou, const Duration(minutes: 14, seconds: 22));
+      expect(textoRetornado, contains('[14:22]'));
+    });
+
+    testWidgets('reapontar pasta movida preserva 100% do progresso e das anotações', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final pastaAntiga = '${tempRoot.path}${Platform.pathSeparator}Curso_Antigo';
+      final pastaNova = Directory('${tempRoot.path}${Platform.pathSeparator}Curso_Movido')..createSync();
+      final aulaNova = File('${pastaNova.path}${Platform.pathSeparator}Aula 01.mp4')..writeAsStringSync('');
+      final aulaAntigaPath = ExploradorService.normalizarCaminho('$pastaAntiga${Platform.pathSeparator}Aula 01.mp4');
+
+      File('${fakeDocs.path}${Platform.pathSeparator}hub_cursos.json').writeAsStringSync(
+        jsonEncode({pastaAntiga: 'Curso Movido'}),
+      );
+      File('${fakeDocs.path}${Platform.pathSeparator}hub_progresso.json').writeAsStringSync(
+        jsonEncode({
+          aulaAntigaPath: {
+            'progresso': 0.8,
+            'concluido': false,
+            'posicaoSegundos': 480,
+            'duracaoSegundos': 600,
+          },
+        }),
+      );
+      File('${fakeDocs.path}${Platform.pathSeparator}hub_anotacoes.json').writeAsStringSync(
+        jsonEncode({aulaAntigaPath: '[08:00] Ponto chave'}),
+      );
+
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: LayoutPrincipal(
+              selecionarPasta: ({confirmButtonText}) async => pastaNova.path,
+            ),
+          ),
+        );
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+
+      // Clica no curso cuja pasta antiga não existe mais -> abre SnackBar com "Reapontar pasta"
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Curso Movido'));
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reapontar pasta'), findsOneWidget);
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Reapontar pasta'));
+        await Future.delayed(const Duration(milliseconds: 350));
+      });
+      await tester.pumpAndSettle();
+
+      // Verifica que abriu a pasta nova com progresso 80% e anotação preservados
+      expect(find.text('Aula 01'), findsWidgets);
+      expect(find.text('80%'), findsWidgets);
+
+      final chaveNova = ExploradorService.normalizarCaminho(aulaNova.path);
+      final progSalvo = jsonDecode(
+        File('${fakeDocs.path}${Platform.pathSeparator}hub_progresso.json').readAsStringSync(),
+      ) as Map<String, dynamic>;
+      final notasSalvas = jsonDecode(
+        File('${fakeDocs.path}${Platform.pathSeparator}hub_anotacoes.json').readAsStringSync(),
+      ) as Map<String, dynamic>;
+
+      expect(progSalvo.containsKey(chaveNova), isTrue);
+      expect((progSalvo[chaveNova] as Map)['progresso'], 0.8);
+      expect(notasSalvas[chaveNova], '[08:00] Ponto chave');
+
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
     });
   });
 }

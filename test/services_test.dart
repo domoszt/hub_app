@@ -61,6 +61,18 @@ void main() {
       expect(formatarDuracao(const Duration(seconds: 65)), '01:05');
       expect(formatarDuracao(const Duration(seconds: 3723)), '01:02:03');
     });
+
+    test('extrairMinutagens extrai [mm:ss] e [hh:mm:ss] sem duplicatas e em ordem', () {
+      const texto = 'Ver [14:22] teorema, depois [01:02:05] revisão, repetir [14:22], ignorar [10:99] e [04:05] início.';
+      final lista = extrairMinutagens(texto);
+      expect(lista.length, 3);
+      expect(lista[0].rotulo, '04:05');
+      expect(lista[0].tempo, const Duration(minutes: 4, seconds: 5));
+      expect(lista[1].rotulo, '14:22');
+      expect(lista[1].tempo, const Duration(minutes: 14, seconds: 22));
+      expect(lista[2].rotulo, '01:02:05');
+      expect(lista[2].tempo, const Duration(hours: 1, minutes: 2, seconds: 5));
+    });
   });
 
   group('ExploradorService — caminhos, ordenação e cálculo assíncrono com cache', () {
@@ -91,6 +103,33 @@ void main() {
       expect(ExploradorService.estaDentroDaRaiz(r'D:\Cursos\TJCE', r'D:\Cursos\TJ'), isFalse);
       expect(ExploradorService.estaDentroDaRaiz(r'D:\Cursos\TJ\Mod01', r'D:\Cursos\TJ'), isTrue);
       expect(ExploradorService.estaDentroDaRaiz(r'D:\Cursos\TJ', r'D:\Cursos\TJ'), isTrue);
+    });
+
+    test('remapearCaminho migra raiz e subpastas sem afetar prefixos parecidos', () {
+      expect(
+        ExploradorService.remapearCaminho(
+          r'C:\Cursos\TJ\Mod01\Aula 01.mp4',
+          raizAntiga: r'C:\Cursos\TJ',
+          raizNova: r'D:\Estudos\TJ_Novo',
+        ),
+        ExploradorService.normalizarCaminho(r'D:\Estudos\TJ_Novo\Mod01\Aula 01.mp4'),
+      );
+      expect(
+        ExploradorService.remapearCaminho(
+          r'C:\Cursos\TJ',
+          raizAntiga: r'C:\Cursos\TJ',
+          raizNova: r'D:\Estudos\TJ_Novo',
+        ),
+        ExploradorService.normalizarCaminho(r'D:\Estudos\TJ_Novo'),
+      );
+      expect(
+        ExploradorService.remapearCaminho(
+          r'C:\Cursos\TJCE\Aula 01.mp4',
+          raizAntiga: r'C:\Cursos\TJ',
+          raizNova: r'D:\Estudos\TJ_Novo',
+        ),
+        isNull,
+      );
     });
 
     test('limparExtensao remove extensões válidas sem truncar pontos no título', () {
