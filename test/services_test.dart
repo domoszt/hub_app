@@ -100,33 +100,42 @@ void main() {
     });
 
     test('estaDentroDaRaiz evita falso positivo entre prefixos parecidos', () {
-      expect(ExploradorService.estaDentroDaRaiz(r'D:\Cursos\TJCE', r'D:\Cursos\TJ'), isFalse);
-      expect(ExploradorService.estaDentroDaRaiz(r'D:\Cursos\TJ\Mod01', r'D:\Cursos\TJ'), isTrue);
-      expect(ExploradorService.estaDentroDaRaiz(r'D:\Cursos\TJ', r'D:\Cursos\TJ'), isTrue);
+      final base = Directory.systemTemp.path;
+      final raiz = p.join(base, 'Cursos', 'TJ');
+      final parecida = p.join(base, 'Cursos', 'TJCE');
+      final filha = p.join(raiz, 'Mod01');
+      expect(ExploradorService.estaDentroDaRaiz(parecida, raiz), isFalse);
+      expect(ExploradorService.estaDentroDaRaiz(filha, raiz), isTrue);
+      expect(ExploradorService.estaDentroDaRaiz(raiz, raiz), isTrue);
     });
 
     test('remapearCaminho migra raiz e subpastas sem afetar prefixos parecidos', () {
+      final base = Directory.systemTemp.path;
+      final raizAntiga = p.join(base, 'Cursos', 'TJ');
+      final raizNova = p.join(base, 'Estudos', 'TJ_Novo');
+      final parecida = p.join(base, 'Cursos', 'TJCE', 'Aula 01.mp4');
+
       expect(
         ExploradorService.remapearCaminho(
-          r'C:\Cursos\TJ\Mod01\Aula 01.mp4',
-          raizAntiga: r'C:\Cursos\TJ',
-          raizNova: r'D:\Estudos\TJ_Novo',
+          p.join(raizAntiga, 'Mod01', 'Aula 01.mp4'),
+          raizAntiga: raizAntiga,
+          raizNova: raizNova,
         ),
-        ExploradorService.normalizarCaminho(r'D:\Estudos\TJ_Novo\Mod01\Aula 01.mp4'),
+        ExploradorService.normalizarCaminho(p.join(raizNova, 'Mod01', 'Aula 01.mp4')),
       );
       expect(
         ExploradorService.remapearCaminho(
-          r'C:\Cursos\TJ',
-          raizAntiga: r'C:\Cursos\TJ',
-          raizNova: r'D:\Estudos\TJ_Novo',
+          raizAntiga,
+          raizAntiga: raizAntiga,
+          raizNova: raizNova,
         ),
-        ExploradorService.normalizarCaminho(r'D:\Estudos\TJ_Novo'),
+        ExploradorService.normalizarCaminho(raizNova),
       );
       expect(
         ExploradorService.remapearCaminho(
-          r'C:\Cursos\TJCE\Aula 01.mp4',
-          raizAntiga: r'C:\Cursos\TJ',
-          raizNova: r'D:\Estudos\TJ_Novo',
+          parecida,
+          raizAntiga: raizAntiga,
+          raizNova: raizNova,
         ),
         isNull,
       );

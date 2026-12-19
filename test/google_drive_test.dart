@@ -10,6 +10,7 @@ import 'package:hub_app/services/explorador_service.dart';
 import 'package:hub_app/services/google_auth_service.dart';
 import 'package:hub_app/services/google_drive_service.dart';
 import 'package:hub_app/services/sync_service.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   group('ItemExplorador, chaves gdrive:// e sync://', () {
@@ -30,10 +31,11 @@ void main() {
       expect(extrairIdDrive(pasta), 'folder_123');
       expect(extrairIdDrive(arquivo), 'file_456');
 
-      // Vínculo local Windows → mesma chave canônica sync:// usada no Drive Ubuntu
-      final vinculos = {r'D:\Cursos\Fisica': pasta};
+      // Vínculo local (Windows ou Linux) → mesma chave canônica sync:// usada no Drive
+      final raizLocal = p.join(Directory.systemTemp.path, 'Cursos', 'Fisica');
+      final vinculos = {raizLocal: pasta};
       final resolvida = ExploradorService.resolverChaveSyncLocal(
-        r'D:\Cursos\Fisica\Modulo 01\Aula 01.mp4',
+        p.join(raizLocal, 'Modulo 01', 'Aula 01.mp4'),
         vinculos,
       );
       expect(resolvida, syncKey);
