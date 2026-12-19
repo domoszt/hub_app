@@ -1,13 +1,13 @@
 # Contexto Técnico — HUB App (`hub_app`)
 
 > Mantido pelo **Guardião de Contexto**.
-> Última atualização: 2026-12-19 (versão `2.0.0+2` — Multiplataforma Windows + Ubuntu Linux, Google Drive, Sync via `appDataFolder` e Vínculo Local ↔ Drive).
+> Última atualização: 2026-12-19 (versão `2.2.0+5` — Blindagem completa de segurança, OAuth PKCE+state, escrita atômica `.tmp`/`.bak`, Sync resiliente sem no-op PATCH, Player blindado e UX/Linux polish pós-auditorias).
 
 ---
 
 ## 1. Visão Geral do Projeto
 
-- **Nome do pacote**: `hub_app` (`version: 2.0.0+2`, `publish_to: none`)
+- **Nome do pacote**: `hub_app` (`version: 2.2.0+5`, `publish_to: none`)
 - **Propósito**: Aplicativo desktop de estudos (**HUB de Estudos**) multiplataforma que unifica pastas locais de cursos e pastas do **Google Drive** em uma plataforma completa de videoaulas — com progresso automático por segundo, player embutido estilo YouTube (local e streaming), anotações com minutagens clicáveis `[mm:ss]`, sincronização automática em nuvem via `appDataFolder` da própria conta Google e vínculo bidirecional entre cursos locais (Windows) e pastas equivalentes no Drive (Ubuntu).
 - **Plataformas alvo**: **Windows Desktop** (`windows/`) e **Ubuntu Linux Desktop** (`linux/`).
 
@@ -21,7 +21,8 @@
   - `file_selector: ^1.1.0`
   - `path_provider: ^2.1.6`
   - `path: ^1.9.1`
-  - `http: ^1.6.0` (OAuth 2.0 loopback, Google Drive API v3 e Sync `appDataFolder`)
+  - `http: ^1.6.0` (OAuth 2.0 loopback PKCE/state, Google Drive API v3 e Sync `appDataFolder`)
+  - `crypto: ^3.0.7` (SHA-256 para PKCE `S256` no fluxo OAuth 2.0)
   - `media_kit: ^1.2.6`, `media_kit_video: ^2.0.1`, `media_kit_libs_video: ^1.0.7` (player de vídeo nativo `libmpv` com suporte a streaming HTTP autenticado)
   - `window_manager: ^0.5.2` (janela frameless `TitleBarStyle.hidden` + tela cheia real)
 - **Dev dependencies**: `flutter_test`, `flutter_lints`, `path_provider_platform_interface`.
@@ -84,8 +85,9 @@ O aplicativo **nunca cria nem escreve arquivos** dentro das pastas de cursos do 
 | `hub_anotacoes.json` | Mapa `{ "<chave>": "<texto>" }` |
 | `hub_anotacoes_meta.json` | Timestamps `atualizadoEmMs` por anotação (para merge *last-write-wins*) |
 | `hub_vinculos.json` | Vínculos `{ "<caminhoLocal>": "gdrive://folder/<id>" }` |
-| `hub_estado.json` | `{ "ultimaPastaAberta", "ultimoCursoRaiz", "ultimaAulaAberta", "velocidadeReproducao" }` |
-| `hub_gdrive_auth.json` | Sessão OAuth local (fora do Git; nunca enviado ao repositório) |
+| `hub_estado.json` | `{ "ultimaPastaAberta", "ultimoCursoRaiz", "ultimaAulaAberta", "velocidadeReproducao", "velocidadeAtualizadaEmMs" }` |
+| `hub_cursos_removidos.json` | Tombstones `{ "gdrive://folder/<id>": removidoEmMs }` para remoções sincronizadas |
+| `hub_gdrive_auth.json` | Sessão OAuth local (`chmod 600` no Linux; fora do Git; nunca enviado ao repositório) |
 
 - **Credenciais de build 1-clique**: `gdrive_config.json` (ignorado no `.gitignore`) injetado via `--dart-define-from-file=gdrive_config.json`.
 - **Chaves canônicas de vínculo Local ↔ Drive**: `sync://<driveFolderId>/<caminhoRelativoComBarras>`, permitindo assistir localmente no Windows e continuar do segundo exato via Google Drive no Ubuntu (e vice-versa).
@@ -95,13 +97,20 @@ O aplicativo **nunca cria nem escreve arquivos** dentro das pastas de cursos do 
 ## 5. Estado Atual de Qualidade
 
 - **`flutter analyze`**: **0 issues**.
-- **`flutter test`**: **29/29 testes passando** (unitários de serviços, OAuth loopback, Drive API v3, Sync `appDataFolder`, chaves `sync://` e testes de widget/integração).
-- **Build Windows Release**: verificado (`hub_app.exe` abrindo com `STDERR` vazio).
-- **Build Ubuntu Linux**: automatizado via `.github/workflows/build-linux.yml` + compilação local em 3 comandos.
+- **`flutter test`**: **39/39 testes passando** (unitários de segurança/persistência atômica/backup `.bak`, OAuth PKCE+state+single-flight, Drive API v3 com retry 401 e cache resiliente, Sync `appDataFolder` com tombstones e no-op PATCH avoidance, e testes de widget/integração incluindo janela mínima `900x600`).
+- **Build Windows Release**: verificado (`v2.2.0`, `hub_app.exe` abrindo com `STDERR` vazio).
+- **Build Ubuntu Linux**: automatizado via `.github/workflows/build-linux.yml` (`ubuntu-24.04` + `-march=x86-64` + `libepoxy-dev`, verificado em `v2.2.0`).
 
 ---
 
-## 6. Decisões Arquiteturais (ADRs)
+## 6. Histórico de Auditorias (Concluídas na `v2.2.0`)
+
+- **Auditoria QA (6 agentes — 3 Windows + 3 Ubuntu, 35 achados)**: [01_AUDITORIA_QA_6_AGENTES_V2.1.1.md](./auditorias/01_AUDITORIA_QA_6_AGENTES_V2.1.1.md) — **Resolvida na `v2.2.0`**.
+- **Auditoria Dev Squad (Design UI/UX + Code Review + Arquitetura)**: [02_AUDITORIA_DEV_SQUAD_V2.1.1.md](./auditorias/02_AUDITORIA_DEV_SQUAD_V2.1.1.md) — **Resolvida na `v2.2.0`**.
+
+---
+
+## 7. Decisões Arquiteturais (ADRs)
 
 - **ADR-001 / ADR-002 (2026-12-11)**: Sistema Operacional de 7 Papéis + Modo Diretor (Orquestrador Automático).
 - **ADR-003 (2026-12-11)**: Migração do progresso para armazenamento 100% interno (`hub_progresso.json`), eliminando `.progresso.json` nas pastas do usuário.
@@ -109,3 +118,4 @@ O aplicativo **nunca cria nem escreve arquivos** dentro das pastas de cursos do 
 - **ADR-005 (2026-12-14)**: Landing Page de Boas-Vindas (`tela_boas_vindas.dart`) em tela cheia sem sidebar na abertura do app.
 - **ADR-006 (2026-12-14)**: Minutagens clicáveis `[mm:ss]` nas anotações e reapontamento de pasta local movida (`remapearCaminho`).
 - **ADR-007 (2026-12-19)**: HUB App v2 — Multiplataforma Windows + Ubuntu Linux, integração Google Drive somente leitura (`drive.readonly`), sincronização em nuvem sem backend próprio via `drive.appdata` (`appDataFolder`) e vínculo bidirecional Local ↔ Drive usando chaves relativas `sync://<driveFolderId>/<relativo>`.
+- **ADR-008 (2026-12-19)**: Hardening `v2.2.0` — OAuth PKCE (`S256`) + `state` anti-CSRF + `chmod 600` (Linux), bloqueio de executáveis/URLs não-HTTP, escrita atômica `.tmp`/`.bak` serializada por arquivo, tombstones persistentes de remoção/anotações, no-op PATCH avoidance, player blindado contra corridas/perda de progresso e menu `⋮` na sidebar.

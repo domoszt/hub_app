@@ -90,13 +90,9 @@ class _BarraJanelaHubState extends State<BarraJanelaHub> with WindowListener {
               color: widget.corFundo,
               child: Row(
                 children: [
-                  Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onDoubleTap: _alternarMaximizar,
-                      child: const DragToMoveArea(
-                        child: SizedBox.expand(),
-                      ),
+                  const Expanded(
+                    child: DragToMoveArea(
+                      child: SizedBox.expand(),
                     ),
                   ),
                   _BotaoJanela(

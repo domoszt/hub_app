@@ -7,6 +7,7 @@ class ItemArquivo extends StatelessWidget {
   final bool isPasta;
   final bool eVideo;
   final bool eTexto;
+  final bool eDoDrive;
   final double progresso;
   final bool concluido;
   final bool temAnotacao;
@@ -24,6 +25,7 @@ class ItemArquivo extends StatelessWidget {
     required this.isPasta,
     this.eVideo = false,
     this.eTexto = false,
+    this.eDoDrive = false,
     this.progresso = 0.0,
     this.concluido = false,
     this.temAnotacao = false,
@@ -173,7 +175,9 @@ class ItemArquivo extends StatelessWidget {
                                   color: Colors.white54,
                                 ),
                                 onPressed: onAbrirExterno,
-                                tooltip: 'Abrir no player externo',
+                                tooltip: eDoDrive
+                                    ? 'Abrir no navegador (Google Drive)'
+                                    : 'Abrir no player externo',
                                 visualDensity: VisualDensity.compact,
                               ),
                             IconButton(

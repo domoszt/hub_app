@@ -17,6 +17,7 @@ class SidebarHub extends StatelessWidget {
   final ValueChanged<String> onRemoverCurso;
   final ValueChanged<String>? onReapontarCurso;
   final ValueChanged<String>? onVincularCursoDrive;
+  final ValueChanged<String>? onDesvincularCursoDrive;
   final ValueChanged<String> onSelecionarPasta;
   final void Function(String caminho, String nomeArquivo) onAbrirAnotacao;
   final String Function(String chave)? resolverNomeAnotacao;
@@ -35,6 +36,7 @@ class SidebarHub extends StatelessWidget {
     required this.onRemoverCurso,
     this.onReapontarCurso,
     this.onVincularCursoDrive,
+    this.onDesvincularCursoDrive,
     required this.onSelecionarPasta,
     required this.onAbrirAnotacao,
     this.resolverNomeAnotacao,
@@ -129,133 +131,197 @@ class SidebarHub extends StatelessWidget {
                 ),
               )
             else
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 190),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.only(bottom: 8),
-                  itemCount: meusCursos.length,
-                  itemBuilder: (context, index) {
-                    final caminho = meusCursos.keys.elementAt(index);
-                    final nome = meusCursos[caminho]!;
-                    final statsCurso = estatisticasCursos[caminho];
-                    final bool eDrive = ePastaDrive(caminho);
-                    final bool vinculado = !eDrive && vinculosDrive.containsKey(caminho);
-                    final bool isAtivo = caminhoPastaAtual != null &&
-                        (eDrive
-                            ? (caminhoPastaAtual == caminho ||
-                                (arvore.isNotEmpty && arvore.first.caminho == caminho))
-                            : ExploradorService.estaDentroDaRaiz(caminhoPastaAtual!, caminho));
+              Flexible(
+                flex: 3,
+                fit: FlexFit.loose,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 190),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.only(bottom: 8),
+                    itemCount: meusCursos.length,
+                    itemBuilder: (context, index) {
+                      final caminho = meusCursos.keys.elementAt(index);
+                      final nome = meusCursos[caminho]!;
+                      final statsCurso = estatisticasCursos[caminho];
+                      final bool eDrive = ePastaDrive(caminho);
+                      final bool vinculado = !eDrive && vinculosDrive.containsKey(caminho);
+                      final bool isAtivo = caminhoPastaAtual != null &&
+                          (eDrive
+                              ? (caminhoPastaAtual == caminho ||
+                                  (arvore.isNotEmpty && arvore.first.caminho == caminho))
+                              : ExploradorService.estaDentroDaRaiz(caminhoPastaAtual!, caminho));
 
-                    return InkWell(
-                      onTap: () => onSelecionarPasta(caminho),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: isAtivo
-                              ? Colors.blueAccent.withValues(alpha: 0.12)
-                              : Colors.transparent,
-                          border: Border(
-                            left: BorderSide(
-                              color: isAtivo ? Colors.blueAccent : Colors.transparent,
-                              width: 3,
+                      return InkWell(
+                        onTap: () => onSelecionarPasta(caminho),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: isAtivo
+                                ? Colors.blueAccent.withValues(alpha: 0.12)
+                                : Colors.transparent,
+                            border: Border(
+                              left: BorderSide(
+                                color: isAtivo ? Colors.blueAccent : Colors.transparent,
+                                width: 3,
+                              ),
                             ),
                           ),
-                        ),
-                        padding: const EdgeInsets.fromLTRB(21.0, 8.0, 10.0, 8.0),
-                        child: Row(
-                          children: [
-                            Icon(
-                              eDrive
-                                  ? Icons.cloud_rounded
-                                  : (vinculado
-                                      ? Icons.cloud_sync_rounded
-                                      : Icons.bookmark_rounded),
-                              color: (statsCurso?.concluido ?? false)
-                                  ? Colors.green
-                                  : (isAtivo
-                                      ? Colors.blueAccent
-                                      : Colors.blueAccent.withValues(alpha: 0.75)),
-                              size: 16,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                nome,
-                                style: GoogleFonts.inter(
-                                  color: isAtivo ? Colors.white : Colors.white70,
-                                  fontSize: 13,
-                                  fontWeight: isAtivo ? FontWeight.w600 : FontWeight.w500,
-                                ),
-                                overflow: TextOverflow.ellipsis,
+                          padding: const EdgeInsets.fromLTRB(21.0, 6.0, 6.0, 6.0),
+                          child: Row(
+                            children: [
+                              Icon(
+                                eDrive
+                                    ? Icons.cloud_rounded
+                                    : (vinculado
+                                        ? Icons.cloud_sync_rounded
+                                        : Icons.bookmark_rounded),
+                                color: (statsCurso?.concluido ?? false)
+                                    ? Colors.green
+                                    : (isAtivo
+                                        ? Colors.blueAccent
+                                        : Colors.blueAccent.withValues(alpha: 0.75)),
+                                size: 16,
                               ),
-                            ),
-                            if (statsCurso != null && statsCurso.temArquivos) ...[
-                              const SizedBox(width: 6),
-                              Text(
-                                '${statsCurso.porcentagem}%',
-                                style: GoogleFonts.inter(
-                                  color: statsCurso.concluido
-                                      ? Colors.green
-                                      : Colors.white60,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  fontFeatures: const [FontFeature.tabularFigures()],
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  nome,
+                                  style: GoogleFonts.inter(
+                                    color: isAtivo ? Colors.white : Colors.white70,
+                                    fontSize: 13,
+                                    fontWeight: isAtivo ? FontWeight.w600 : FontWeight.w500,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
                                 ),
+                              ),
+                              if (statsCurso != null && statsCurso.temArquivos) ...[
+                                const SizedBox(width: 6),
+                                Text(
+                                  '${statsCurso.porcentagem}%',
+                                  style: GoogleFonts.inter(
+                                    color: statsCurso.concluido
+                                        ? Colors.green
+                                        : Colors.white60,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ],
+                              PopupMenuButton<String>(
+                                tooltip: 'Opções do curso',
+                                padding: EdgeInsets.zero,
+                                iconSize: 16,
+                                icon: const Icon(
+                                  Icons.more_vert_rounded,
+                                  size: 16,
+                                  color: Colors.white54,
+                                ),
+                                color: const Color(0xFF27272A),
+                                onSelected: (acao) {
+                                  switch (acao) {
+                                    case 'vincular':
+                                      onVincularCursoDrive?.call(caminho);
+                                      break;
+                                    case 'desvincular':
+                                      onDesvincularCursoDrive?.call(caminho);
+                                      break;
+                                    case 'reapontar':
+                                      onReapontarCurso?.call(caminho);
+                                      break;
+                                    case 'remover':
+                                      onRemoverCurso(caminho);
+                                      break;
+                                  }
+                                },
+                                itemBuilder: (context) => [
+                                  if (!eDrive && onVincularCursoDrive != null)
+                                    PopupMenuItem<String>(
+                                      value: 'vincular',
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            vinculado
+                                                ? Icons.cloud_done_rounded
+                                                : Icons.cloud_upload_outlined,
+                                            size: 16,
+                                            color: vinculado ? Colors.green : Colors.white70,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Flexible(
+                                            child: Text(
+                                              vinculado
+                                                  ? 'Alterar vínculo Drive'
+                                                  : 'Vincular ao Google Drive',
+                                              style: const TextStyle(fontSize: 13),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  if (vinculado && onDesvincularCursoDrive != null)
+                                    const PopupMenuItem<String>(
+                                      value: 'desvincular',
+                                      child: Row(
+                                        children: [
+                                          Icon(Icons.link_off_rounded, size: 16, color: Colors.amber),
+                                          SizedBox(width: 8),
+                                          Flexible(
+                                            child: Text(
+                                              'Desvincular do Drive',
+                                              style: TextStyle(fontSize: 13),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  if (!eDrive && onReapontarCurso != null)
+                                    const PopupMenuItem<String>(
+                                      value: 'reapontar',
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            Icons.drive_file_move_outlined,
+                                            size: 16,
+                                            color: Colors.white70,
+                                          ),
+                                          SizedBox(width: 8),
+                                          Flexible(
+                                            child: Text(
+                                              'Alterar pasta do curso',
+                                              style: TextStyle(fontSize: 13),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  const PopupMenuItem<String>(
+                                    value: 'remover',
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.close_rounded, size: 16, color: Colors.redAccent),
+                                        SizedBox(width: 8),
+                                        Flexible(
+                                          child: Text(
+                                            'Remover atalho',
+                                            style: TextStyle(fontSize: 13, color: Colors.redAccent),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
-                            const SizedBox(width: 2),
-                            if (!eDrive && onVincularCursoDrive != null)
-                              Tooltip(
-                                message: vinculado
-                                    ? 'Vinculado ao Google Drive (clique para alterar)'
-                                    : 'Vincular pasta local ao Google Drive (sync)',
-                                child: InkWell(
-                                  onTap: () => onVincularCursoDrive!(caminho),
-                                  borderRadius: BorderRadius.circular(4),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(4.0),
-                                    child: Icon(
-                                      vinculado
-                                          ? Icons.cloud_done_rounded
-                                          : Icons.cloud_upload_outlined,
-                                      size: 14,
-                                      color: vinculado ? Colors.green : Colors.white54,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            if (!eDrive && onReapontarCurso != null)
-                              Tooltip(
-                                message: 'Alterar pasta do curso',
-                                child: InkWell(
-                                  onTap: () => onReapontarCurso!(caminho),
-                                  borderRadius: BorderRadius.circular(4),
-                                  child: const Padding(
-                                    padding: EdgeInsets.all(4.0),
-                                    child: Icon(
-                                      Icons.drive_file_move_outlined,
-                                      size: 14,
-                                      color: Colors.white54,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            Tooltip(
-                              message: 'Remover atalho',
-                              child: InkWell(
-                                onTap: () => onRemoverCurso(caminho),
-                                borderRadius: BorderRadius.circular(4),
-                                child: const Padding(
-                                  padding: EdgeInsets.all(4.0),
-                                  child: Icon(Icons.close_rounded, size: 15, color: Colors.white54),
-                                ),
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
 
@@ -287,59 +353,63 @@ class SidebarHub extends StatelessWidget {
                 ),
               )
             else
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 190),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.only(bottom: 8),
-                  itemCount: arvore.length,
-                  itemBuilder: (context, index) {
-                    final item = arvore[index];
-                    final bool isAtivo = item.caminho == caminhoPastaAtual;
+              Flexible(
+                flex: 3,
+                fit: FlexFit.loose,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 190),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.only(bottom: 8),
+                    itemCount: arvore.length,
+                    itemBuilder: (context, index) {
+                      final item = arvore[index];
+                      final bool isAtivo = item.caminho == caminhoPastaAtual;
 
-                    return InkWell(
-                      onTap: () {
-                        if (!isAtivo) onSelecionarPasta(item.caminho);
-                      },
-                      child: Container(
-                        decoration: BoxDecoration(
-                          border: Border(
-                            left: BorderSide(
-                              color: isAtivo ? Colors.blueAccent : Colors.transparent,
-                              width: 3,
-                            ),
-                          ),
-                        ),
-                        padding: EdgeInsets.only(
-                          left: 20.0 + (item.nivel * 16.0),
-                          top: 9,
-                          bottom: 9,
-                          right: 16,
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              isAtivo ? Icons.folder_open_rounded : Icons.folder_rounded,
-                              color: isAtivo ? Colors.blueAccent : Colors.white60,
-                              size: 18,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                item.nome,
-                                style: GoogleFonts.inter(
-                                  color: isAtivo ? Colors.blueAccent : Colors.white70,
-                                  fontWeight: isAtivo ? FontWeight.w600 : FontWeight.w400,
-                                  fontSize: 13,
-                                ),
-                                overflow: TextOverflow.ellipsis,
+                      return InkWell(
+                        onTap: () {
+                          if (!isAtivo) onSelecionarPasta(item.caminho);
+                        },
+                        child: Container(
+                          decoration: BoxDecoration(
+                            border: Border(
+                              left: BorderSide(
+                                color: isAtivo ? Colors.blueAccent : Colors.transparent,
+                                width: 3,
                               ),
                             ),
-                          ],
+                          ),
+                          padding: EdgeInsets.only(
+                            left: 20.0 + (item.nivel.clamp(0, 8) * 14.0),
+                            top: 9,
+                            bottom: 9,
+                            right: 16,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                isAtivo ? Icons.folder_open_rounded : Icons.folder_rounded,
+                                color: isAtivo ? Colors.blueAccent : Colors.white60,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  item.nome,
+                                  style: GoogleFonts.inter(
+                                    color: isAtivo ? Colors.blueAccent : Colors.white70,
+                                    fontWeight: isAtivo ? FontWeight.w600 : FontWeight.w400,
+                                    fontSize: 13,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
 

@@ -156,7 +156,7 @@ Future<bool> mostrarDialogoConectarGoogleDrive(
   try {
     final resultado = await showDialog<bool>(
       context: context,
-      barrierDismissible: !carregando,
+      barrierDismissible: false,
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setStateDialog) {
@@ -164,7 +164,14 @@ Future<bool> mostrarDialogoConectarGoogleDrive(
             final email = authService.sessaoAtual.emailUsuario;
             final usarEmbutidas = authService.temCredenciaisEmbutidas;
 
-            return AlertDialog(
+            return PopScope(
+              canPop: !sincronizandoManual,
+              onPopInvokedWithResult: (didPop, _) {
+                if (didPop && carregando) {
+                  authService.cancelarConexaoAtual();
+                }
+              },
+              child: AlertDialog(
               backgroundColor: Theme.of(context).colorScheme.surface,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
               title: Row(
@@ -239,17 +246,19 @@ Future<bool> mostrarDialogoConectarGoogleDrive(
                                       sincronizandoManual = true;
                                       erro = null;
                                     });
-                                    try {
-                                      await onSincronizarAgora();
-                                      if (context.mounted) {
-                                        Navigator.pop(context, true);
+                                      try {
+                                        await onSincronizarAgora();
+                                        if (context.mounted) {
+                                          Navigator.pop(context, true);
+                                        }
+                                      } catch (e) {
+                                        if (context.mounted) {
+                                          setStateDialog(() {
+                                            sincronizandoManual = false;
+                                            erro = 'Falha ao sincronizar: $e';
+                                          });
+                                        }
                                       }
-                                    } catch (e) {
-                                      setStateDialog(() {
-                                        sincronizandoManual = false;
-                                        erro = 'Falha ao sincronizar: $e';
-                                      });
-                                    }
                                   },
                             icon: sincronizandoManual
                                 ? const SizedBox(
@@ -374,14 +383,23 @@ Future<bool> mostrarDialogoConectarGoogleDrive(
                         ? null
                         : () async {
                             await authService.desconectar();
-                            setStateDialog(() => erro = null);
+                            if (context.mounted) {
+                              setStateDialog(() => erro = null);
+                            }
                           },
                     child: const Text('Desconectar', style: TextStyle(color: Colors.redAccent)),
                   ),
                 TextButton(
-                  onPressed: carregando || sincronizandoManual
+                  onPressed: sincronizandoManual
                       ? null
-                      : () => Navigator.pop(context, conectado),
+                      : () async {
+                          if (carregando) {
+                            await authService.cancelarConexaoAtual();
+                          }
+                          if (context.mounted) {
+                            Navigator.pop(context, authService.estaConectado);
+                          }
+                        },
                   child: Text(
                     conectado ? 'Fechar' : 'Cancelar',
                     style: const TextStyle(color: Colors.white54),
@@ -419,10 +437,12 @@ Future<bool> mostrarDialogoConectarGoogleDrive(
                                   Navigator.pop(context, true);
                                 }
                               } catch (e) {
-                                setStateDialog(() {
-                                  carregando = false;
-                                  erro = '$e';
-                                });
+                                if (context.mounted) {
+                                  setStateDialog(() {
+                                    carregando = false;
+                                    erro = '$e';
+                                  });
+                                }
                               }
                               return;
                             }
@@ -437,16 +457,19 @@ Future<bool> mostrarDialogoConectarGoogleDrive(
                                 Navigator.pop(context, true);
                               }
                             } catch (e) {
-                              setStateDialog(() {
-                                carregando = false;
-                                erro = '$e';
-                              });
+                              if (context.mounted) {
+                                setStateDialog(() {
+                                  carregando = false;
+                                  erro = '$e';
+                                });
+                              }
                             }
                           },
                     icon: const Icon(Icons.login_rounded, size: 17),
                     label: const Text('Conectar com Google'),
                   ),
               ],
+            ),
             );
           },
         );
@@ -495,6 +518,7 @@ class _SeletorPastaDriveDialog extends StatefulWidget {
 class _SeletorPastaDriveDialogState extends State<_SeletorPastaDriveDialog> {
   bool _compartilhados = false;
   bool _carregando = true;
+  int _versao = 0;
   String? _erro;
   List<ItemExplorador> _pastasVisiveis = [];
   final List<ItemExplorador> _pilha = [];
@@ -508,6 +532,7 @@ class _SeletorPastaDriveDialogState extends State<_SeletorPastaDriveDialog> {
   }
 
   Future<void> _carregarNivelAtual() async {
+    final versao = ++_versao;
     setState(() {
       _carregando = true;
       _erro = null;
@@ -522,13 +547,13 @@ class _SeletorPastaDriveDialogState extends State<_SeletorPastaDriveDialog> {
         final todos = await widget.driveService.listarPasta(_pastaAtual!.chave);
         itens = todos.where((i) => i.isPasta).toList();
       }
-      if (!mounted) return;
+      if (!mounted || versao != _versao) return;
       setState(() {
         _pastasVisiveis = itens;
         _carregando = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || versao != _versao) return;
       setState(() {
         _erro = '$e';
         _carregando = false;

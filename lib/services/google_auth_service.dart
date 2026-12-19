@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
@@ -41,8 +43,8 @@ class SessaoGoogleDrive {
       return true;
     }
     return DateTime.now().toUtc().isAfter(
-          expiresAt!.toUtc().subtract(const Duration(seconds: 60)),
-        );
+      expiresAt!.toUtc().subtract(const Duration(seconds: 60)),
+    );
   }
 
   SessaoGoogleDrive copyWith({
@@ -90,15 +92,14 @@ class SessaoGoogleDrive {
       };
 }
 
-/// Serviço OAuth 2.0 Desktop (loopback `127.0.0.1`) para:
-/// - Leitura de cursos no Google Drive (`drive.readonly`)
-/// - Sincronização de progresso/anotações na pasta oculta do app (`drive.appdata`)
-/// - Identificação da conta (`userinfo.email`)
-/// Funciona em Windows e Linux (Ubuntu) sem backend intermediário.
+/// Serviço OAuth 2.0 Desktop (loopback `127.0.0.1`) com PKCE (`S256`) e anti-CSRF (`state`),
+/// para leitura do Google Drive (`drive.readonly`), sincronização (`drive.appdata`) e identificação (`userinfo.email`).
 class GoogleAuthService {
   static const String _authEndpoint = 'https://accounts.google.com/o/oauth2/v2/auth';
   static const String _tokenEndpoint = 'https://oauth2.googleapis.com/token';
+  static const String _revokeEndpoint = 'https://oauth2.googleapis.com/revoke';
   static const String _userInfoEndpoint = 'https://www.googleapis.com/oauth2/v2/userinfo';
+  static const Duration _timeoutHttp = Duration(seconds: 20);
   static const String _scopes =
       'https://www.googleapis.com/auth/drive.readonly '
       'https://www.googleapis.com/auth/drive.appdata '
@@ -108,10 +109,15 @@ class GoogleAuthService {
   static const String _embeddedClientSecret = String.fromEnvironment('GDRIVE_CLIENT_SECRET');
 
   final http.Client _httpClient;
+  final bool _httpClientProprio;
   final Future<Directory> Function() _obterDiretorioBase;
   final String _defaultClientId;
   final String _defaultClientSecret;
   late SessaoGoogleDrive _sessao;
+
+  Future<String>? _refreshEmAndamento;
+  HttpServer? _servidorOAuthAtivo;
+  Completer<String>? _completerOAuthAtivo;
 
   GoogleAuthService({
     http.Client? httpClient,
@@ -119,6 +125,7 @@ class GoogleAuthService {
     String? defaultClientId,
     String? defaultClientSecret,
   })  : _httpClient = httpClient ?? http.Client(),
+        _httpClientProprio = httpClient == null,
         _obterDiretorioBase = obterDiretorioBase ?? getApplicationDocumentsDirectory,
         _defaultClientId = (defaultClientId ?? _embeddedClientId).trim(),
         _defaultClientSecret = (defaultClientSecret ?? _embeddedClientSecret).trim() {
@@ -142,8 +149,22 @@ class GoogleAuthService {
 
   bool get estaConectado => _sessao.conectado;
 
+  static String _gerarTokenSeguroBase64Url(int numBytes) {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(numBytes, (_) => rng.nextInt(256));
+    return base64UrlEncode(bytes).replaceAll('=', '');
+  }
+
+  static String _gerarCodeChallengeS256(String codeVerifier) {
+    final digest = sha256.convert(utf8.encode(codeVerifier));
+    return base64UrlEncode(digest.bytes).replaceAll('=', '');
+  }
+
   Future<File> _arquivoAuth() async {
     final dir = await _obterDiretorioBase();
+    if (!dir.existsSync()) {
+      await dir.create(recursive: true);
+    }
     return File(p.join(dir.path, 'hub_gdrive_auth.json'));
   }
 
@@ -155,7 +176,7 @@ class GoogleAuthService {
         return _sessao;
       }
       final raw = await file.readAsString();
-      if (raw.isEmpty) {
+      if (raw.trim().isEmpty) {
         _sessao = _aplicarCredenciaisPadrao(SessaoGoogleDrive.vazia);
         return _sessao;
       }
@@ -171,7 +192,24 @@ class GoogleAuthService {
   Future<void> _salvarSessao(SessaoGoogleDrive novaSessao) async {
     _sessao = novaSessao;
     final file = await _arquivoAuth();
-    await file.writeAsString(jsonEncode(novaSessao.toJson()));
+    final tmp = File('${file.path}.tmp');
+    final conteudo = jsonEncode(novaSessao.toJson());
+    tmp.writeAsStringSync(conteudo, flush: true);
+    try {
+      tmp.renameSync(file.path);
+    } on FileSystemException {
+      file.writeAsStringSync(conteudo, flush: true);
+      if (tmp.existsSync()) {
+        try {
+          tmp.deleteSync();
+        } catch (_) {}
+      }
+    }
+    if (Platform.isLinux) {
+      try {
+        await Process.run('chmod', ['600', file.path]);
+      } catch (_) {}
+    }
   }
 
   /// Salva `Client ID` e `Client Secret` informados manualmente (fallback sem build embutido).
@@ -191,8 +229,24 @@ class GoogleAuthService {
     );
   }
 
-  /// Abre o navegador padrão na tela oficial de login do Google e recebe o código
-  /// via servidor HTTP temporário em `http://127.0.0.1:<porta>/callback`.
+  /// Cancela imediatamente qualquer login OAuth em andamento e libera a porta loopback.
+  Future<void> cancelarConexaoAtual() async {
+    final completer = _completerOAuthAtivo;
+    _completerOAuthAtivo = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.completeError(StateError('Conexão cancelada pelo usuário.'));
+    }
+    final server = _servidorOAuthAtivo;
+    _servidorOAuthAtivo = null;
+    if (server != null) {
+      try {
+        await server.close(force: true);
+      } catch (_) {}
+    }
+  }
+
+  /// Abre o navegador padrão na tela oficial de login do Google com PKCE (`S256`) + `state`
+  /// anti-CSRF e recebe o código via servidor HTTP temporário em `http://127.0.0.1:<porta>/callback`.
   Future<SessaoGoogleDrive> conectarViaNavegador({
     Future<void> Function(String url)? abrirNavegador,
     Duration timeout = const Duration(minutes: 3),
@@ -201,10 +255,19 @@ class GoogleAuthService {
       throw StateError('Configure o Client ID e Client Secret antes de conectar.');
     }
 
+    await cancelarConexaoAtual();
+
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final redirectUri = 'http://127.0.0.1:${server.port}/callback';
     final completer = Completer<String>();
+    _servidorOAuthAtivo = server;
+    _completerOAuthAtivo = completer;
 
+    final stateEsperado = _gerarTokenSeguroBase64Url(16);
+    final codeVerifier = _gerarTokenSeguroBase64Url(32);
+    final codeChallenge = _gerarCodeChallengeS256(codeVerifier);
+
+    StreamSubscription<HttpRequest>? sub;
     try {
       final authUri = Uri.parse(_authEndpoint).replace(
         queryParameters: {
@@ -214,10 +277,13 @@ class GoogleAuthService {
           'scope': _scopes,
           'access_type': 'offline',
           'prompt': 'consent',
+          'state': stateEsperado,
+          'code_challenge': codeChallenge,
+          'code_challenge_method': 'S256',
         },
       );
 
-      final sub = server.listen((HttpRequest req) async {
+      sub = server.listen((HttpRequest req) async {
         if (req.uri.path != '/callback') {
           req.response.statusCode = HttpStatus.notFound;
           await req.response.close();
@@ -225,8 +291,20 @@ class GoogleAuthService {
         }
         final erro = req.uri.queryParameters['error'];
         final codigo = req.uri.queryParameters['code'];
+        final stateRecebido = req.uri.queryParameters['state'];
 
         req.response.headers.contentType = ContentType.html;
+        if (stateRecebido == null || stateRecebido != stateEsperado) {
+          req.response.statusCode = HttpStatus.badRequest;
+          req.response.write(
+            '<html><body style="background:#18181B;color:#fff;font-family:sans-serif;text-align:center;padding-top:80px">'
+            '<h2>Requisição inválida</h2><p>Validação de segurança (state) falhou. Tente conectar novamente pelo HUB App.</p>'
+            '</body></html>',
+          );
+          await req.response.close();
+          return;
+        }
+
         if (erro != null || codigo == null || codigo.isEmpty) {
           req.response.write(
             '<html><body style="background:#18181B;color:#fff;font-family:sans-serif;text-align:center;padding-top:80px">'
@@ -236,7 +314,7 @@ class GoogleAuthService {
           await req.response.close();
           if (!completer.isCompleted) {
             completer.completeError(
-              StateError(erro != null ? 'Autorização negada: $erro' : 'Código OAuth ausente.'),
+              StateError(erro != null ? 'Autorização negada pelo Google.' : 'Código OAuth ausente.'),
             );
           }
           return;
@@ -265,9 +343,21 @@ class GoogleAuthService {
         onTimeout: () => throw TimeoutException('Tempo esgotado aguardando login no Google.'),
       );
       await sub.cancel();
+      sub = null;
 
-      return await _trocarCodigoPorTokens(code: code, redirectUri: redirectUri);
+      return await _trocarCodigoPorTokens(
+        code: code,
+        redirectUri: redirectUri,
+        codeVerifier: codeVerifier,
+      );
     } finally {
+      await sub?.cancel();
+      if (identical(_servidorOAuthAtivo, server)) {
+        _servidorOAuthAtivo = null;
+      }
+      if (identical(_completerOAuthAtivo, completer)) {
+        _completerOAuthAtivo = null;
+      }
       await server.close(force: true);
     }
   }
@@ -275,21 +365,28 @@ class GoogleAuthService {
   Future<SessaoGoogleDrive> _trocarCodigoPorTokens({
     required String code,
     required String redirectUri,
+    required String codeVerifier,
   }) async {
-    final resp = await _httpClient.post(
-      Uri.parse(_tokenEndpoint),
-      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-      body: {
-        'code': code,
-        'client_id': _sessao.clientId,
-        'client_secret': _sessao.clientSecret,
-        'redirect_uri': redirectUri,
-        'grant_type': 'authorization_code',
-      },
-    );
+    final resp = await _httpClient
+        .post(
+          Uri.parse(_tokenEndpoint),
+          headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+          body: {
+            'code': code,
+            'client_id': _sessao.clientId,
+            'client_secret': _sessao.clientSecret,
+            'redirect_uri': redirectUri,
+            'code_verifier': codeVerifier,
+            'grant_type': 'authorization_code',
+          },
+        )
+        .timeout(_timeoutHttp);
 
     if (resp.statusCode != 200) {
-      throw StateError('Falha ao obter token do Google (${resp.statusCode}): ${resp.body}');
+      debugPrint('Falha OAuth token (${resp.statusCode}): ${resp.body}');
+      throw StateError(
+        'Não foi possível autenticar com o Google (HTTP ${resp.statusCode}). Verifique as credenciais e tente novamente.',
+      );
     }
 
     final data = jsonDecode(resp.body) as Map<String, dynamic>;
@@ -314,10 +411,12 @@ class GoogleAuthService {
 
   Future<String?> _buscarEmailUsuario(String accessToken) async {
     try {
-      final resp = await _httpClient.get(
-        Uri.parse(_userInfoEndpoint),
-        headers: {'Authorization': 'Bearer $accessToken'},
-      );
+      final resp = await _httpClient
+          .get(
+            Uri.parse(_userInfoEndpoint),
+            headers: {'Authorization': 'Bearer $accessToken'},
+          )
+          .timeout(_timeoutHttp);
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
         return data['email'] as String?;
@@ -326,29 +425,55 @@ class GoogleAuthService {
     return null;
   }
 
-  /// Retorna um `access_token` válido, renovando automaticamente via `refresh_token` se expirado.
+  /// Retorna um `access_token` válido, renovando via `refresh_token` de forma single-flight
+  /// (múltiplos chamadores simultâneos aguardam o mesmo refresh sem competir).
   Future<String> obterAccessTokenValido() async {
     if (!_sessao.tokenExpirado && _sessao.accessToken != null) {
       return _sessao.accessToken!;
     }
+    return forcarRefreshToken();
+  }
+
+  /// Força renovação do `access_token` via `refresh_token` (ex.: após resposta HTTP 401),
+  /// com deduplicação single-flight.
+  Future<String> forcarRefreshToken() {
+    final emCurso = _refreshEmAndamento;
+    if (emCurso != null) return emCurso;
+
+    final futuro = _executarRefreshToken();
+    _refreshEmAndamento = futuro;
+    futuro.whenComplete(() {
+      if (identical(_refreshEmAndamento, futuro)) {
+        _refreshEmAndamento = null;
+      }
+    });
+    return futuro;
+  }
+
+  Future<String> _executarRefreshToken() async {
     final refresh = _sessao.refreshToken;
     if (!_sessao.temCredenciais || refresh == null || refresh.isEmpty) {
       throw StateError('Sessão do Google Drive expirada. Reconecte sua conta.');
     }
 
-    final resp = await _httpClient.post(
-      Uri.parse(_tokenEndpoint),
-      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-      body: {
-        'client_id': _sessao.clientId,
-        'client_secret': _sessao.clientSecret,
-        'refresh_token': refresh,
-        'grant_type': 'refresh_token',
-      },
-    );
+    final resp = await _httpClient
+        .post(
+          Uri.parse(_tokenEndpoint),
+          headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+          body: {
+            'client_id': _sessao.clientId,
+            'client_secret': _sessao.clientSecret,
+            'refresh_token': refresh,
+            'grant_type': 'refresh_token',
+          },
+        )
+        .timeout(_timeoutHttp);
 
     if (resp.statusCode != 200) {
-      throw StateError('Não foi possível renovar a sessão do Google (${resp.statusCode}).');
+      debugPrint('Falha refresh token (${resp.statusCode}): ${resp.body}');
+      throw StateError(
+        'Não foi possível renovar a sessão do Google (HTTP ${resp.statusCode}). Reconecte sua conta.',
+      );
     }
 
     final data = jsonDecode(resp.body) as Map<String, dynamic>;
@@ -367,8 +492,29 @@ class GoogleAuthService {
     return novoToken;
   }
 
-  /// Desconecta a conta removendo tokens locais (mantendo credenciais do app).
+  /// Desconecta a conta tentando revogar o token no Google (best-effort) e limpando tokens locais.
   Future<void> desconectar() async {
+    final tokenParaRevogar = _sessao.refreshToken ?? _sessao.accessToken;
+    if (tokenParaRevogar != null && tokenParaRevogar.isNotEmpty) {
+      try {
+        await _httpClient
+            .post(
+              Uri.parse(_revokeEndpoint),
+              headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+              body: {'token': tokenParaRevogar},
+            )
+            .timeout(const Duration(seconds: 5));
+      } catch (_) {
+        // Best-effort: falha de rede nunca impede desconexão local
+      }
+    }
     await _salvarSessao(_sessao.copyWith(limparTokens: true));
+  }
+
+  void dispose() {
+    unawaited(cancelarConexaoAtual());
+    if (_httpClientProprio) {
+      _httpClient.close();
+    }
   }
 }

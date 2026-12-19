@@ -61,9 +61,11 @@ void main() {
     test('conecta via loopback com escopo drive.appdata, renova token e desconecta', () async {
       int refreshCalls = 0;
       String? urlAberta;
+      String? tokenBodyRecebido;
       final mockHttp = MockClient((req) async {
         if (req.url.toString().contains('oauth2.googleapis.com/token')) {
           if (req.body.contains('grant_type=authorization_code')) {
+            tokenBodyRecebido = req.body;
             return http.Response(
               jsonEncode({
                 'access_token': 'token_inicial',
@@ -84,6 +86,9 @@ void main() {
             );
           }
         }
+        if (req.url.toString().contains('oauth2.googleapis.com/revoke')) {
+          return http.Response('', 200);
+        }
         if (req.url.toString().contains('userinfo')) {
           return http.Response(jsonEncode({'email': 'estudante@gmail.com'}), 200);
         }
@@ -103,7 +108,10 @@ void main() {
           urlAberta = url;
           final uri = Uri.parse(url);
           final redirect = Uri.parse(uri.queryParameters['redirect_uri']!);
-          final callbackUri = redirect.replace(queryParameters: {'code': 'codigo_v2'});
+          final state = uri.queryParameters['state']!;
+          final callbackUri = redirect.replace(
+            queryParameters: {'code': 'codigo_v2', 'state': state},
+          );
           final client = HttpClient();
           final request = await client.getUrl(callbackUri);
           final response = await request.close();
@@ -114,10 +122,13 @@ void main() {
 
       expect(urlAberta, contains('drive.readonly'));
       expect(urlAberta, contains('drive.appdata'));
+      expect(urlAberta, contains('code_challenge_method=S256'));
+      expect(urlAberta, contains('state='));
+      expect(tokenBodyRecebido, contains('code_verifier='));
       expect(sessao.conectado, isTrue);
       expect(sessao.emailUsuario, 'estudante@gmail.com');
 
-      // Simula expiração e testa refresh automático
+      // Simula expiração e testa refresh single-flight (3 chamadas simultâneas = 1 HTTP)
       final arquivo = File('${tempDocs.path}${Platform.pathSeparator}hub_gdrive_auth.json');
       final jsonSalvo = jsonDecode(arquivo.readAsStringSync()) as Map<String, dynamic>;
       jsonSalvo['expiresAt'] =
@@ -131,7 +142,12 @@ void main() {
         defaultClientSecret: 'embutido-secret',
       );
       await auth2.carregarSessao();
-      expect(await auth2.obterAccessTokenValido(), 'token_renovado');
+      final tokens = await Future.wait([
+        auth2.obterAccessTokenValido(),
+        auth2.obterAccessTokenValido(),
+        auth2.obterAccessTokenValido(),
+      ]);
+      expect(tokens, everyElement('token_renovado'));
       expect(refreshCalls, 1);
 
       await auth2.desconectar();
@@ -411,12 +427,169 @@ void main() {
       expect(res.cursosMesclados.containsKey(r'D:\TJCE'), isTrue);
       expect(res.cursosMesclados.containsKey('gdrive://folder/espcex_id'), isFalse);
       expect(res.cursosMesclados.containsKey('gdrive://folder/tjce_id'), isFalse);
+      // Como o estado da nuvem já é idêntico, economiza PATCH no-op!
+      expect(res.houveUpload, isFalse);
+      expect(payloadEnviado, isNull);
 
-      // Na nuvem, os 2 cursos do Drive continuam preservados para o Ubuntu!
+      // Quando há uma alteração real de progresso, envia PATCH preservando ambos os cursos do Drive
+      final resComProgresso = await sync.sincronizar(
+        cursosLocais: {
+          r'D:\EsPCEx': 'EsPCEx',
+          r'D:\TJCE': 'TJCE',
+        },
+        progressoLocal: {
+          'sync://espcex_id/Aula 01.mp4': const ProgressoArquivo(
+            progresso: 1.0,
+            concluido: true,
+            atualizadoEmMs: 5000,
+          ),
+        },
+        anotacoesLocais: const {},
+        timestampsAnotacoesLocais: const {},
+        velocidadeLocal: 1.0,
+        pastasDriveVinculadasLocalmente: const {
+          'gdrive://folder/espcex_id',
+          'gdrive://folder/tjce_id',
+        },
+      );
+      expect(resComProgresso.houveUpload, isTrue);
       final enviado = jsonDecode(payloadEnviado!) as Map<String, dynamic>;
       final cursosNuvem = enviado['cursosDrive'] as Map<String, dynamic>;
       expect(cursosNuvem['gdrive://folder/espcex_id'], 'EsPCEx');
       expect(cursosNuvem['gdrive://folder/tjce_id'], 'TJCE');
+    });
+
+    test('SyncService respeita tombstones de anotações, cursos removidos, velocidade 1.0x e fallback 404', () async {
+      bool criouNovoArquivo = false;
+      String? payloadCriado;
+      final mockHttp = MockClient((req) async {
+        if (req.method == 'GET' && req.url.queryParameters['spaces'] == 'appDataFolder') {
+          return http.Response(
+            jsonEncode({
+              'files': [
+                {'id': 'sync_stale_404', 'name': 'hub_app_sync_v2.json'},
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.method == 'GET' && req.url.path.endsWith('/sync_stale_404')) {
+          return http.Response(
+            jsonEncode({
+              'versao': 2,
+              'cursosDrive': {
+                'gdrive://folder/removido_id': 'Curso Removido',
+              },
+              'progresso': {},
+              'anotacoes': {
+                'sync://curso/Aula 01.mp4': {
+                  'texto': 'Nota antiga que foi apagada',
+                  'atualizadoEmMs': 1000,
+                },
+              },
+              'velocidadeReproducao': 1.75,
+              'velocidadeAtualizadaEmMs': 1000,
+            }),
+            200,
+          );
+        }
+        if (req.method == 'PATCH' && req.url.path.endsWith('/sync_stale_404')) {
+          return http.Response('Not Found', 404);
+        }
+        if (req.method == 'POST' && req.url.toString().contains('uploadType=multipart')) {
+          criouNovoArquivo = true;
+          payloadCriado = req.body;
+          return http.Response(jsonEncode({'id': 'sync_novo_id'}), 200);
+        }
+        return http.Response('Not Found', 404);
+      });
+
+      final auth = GoogleAuthService(
+        httpClient: mockHttp,
+        obterDiretorioBase: () async => tempDocs,
+      );
+      await auth.carregarSessao();
+      final sync = SyncService(authService: auth, httpClient: mockHttp);
+
+      final res = await sync.sincronizar(
+        cursosLocais: const {},
+        progressoLocal: const {},
+        // Anotação foi apagada localmente em ts=5000 (ausente do mapa, mas presente nos timestamps)
+        anotacoesLocais: const {},
+        timestampsAnotacoesLocais: const {'sync://curso/Aula 01.mp4': 5000},
+        // Velocidade voltou para 1.0x em ts=6000 (> remoto 1000)
+        velocidadeLocal: 1.0,
+        velocidadeLocalAtualizadaEmMs: 6000,
+        // Curso do Drive foi removido localmente em ts=7000
+        cursosDriveRemovidos: const {'gdrive://folder/removido_id': 7000},
+      );
+
+      expect(res.anotacoesMescladas.containsKey('sync://curso/Aula 01.mp4'), isFalse);
+      expect(res.cursosMesclados.containsKey('gdrive://folder/removido_id'), isFalse);
+      expect(res.cursosDriveRemovidosMesclados['gdrive://folder/removido_id'], 7000);
+      expect(res.velocidadeReproducao, 1.0);
+      expect(res.velocidadeAtualizadaEmMs, 6000);
+      expect(criouNovoArquivo, isTrue);
+      expect(payloadCriado, isNotNull);
+    });
+
+    test('GoogleDriveService faz retry em 401 e não envenena cache em erro de rede', () async {
+      int tentativasDrive = 0;
+      bool falharRede = false;
+      final mockHttp = MockClient((req) async {
+        if (req.url.toString().contains('oauth2.googleapis.com/token')) {
+          return http.Response(
+            jsonEncode({'access_token': 'tok_renovado_401', 'expires_in': 3600}),
+            200,
+          );
+        }
+        if (falharRede) {
+          throw const SocketException('Sem internet');
+        }
+        tentativasDrive++;
+        if (tentativasDrive == 1) {
+          return http.Response('Unauthorized', 401);
+        }
+        return http.Response(
+          jsonEncode({
+            'files': [
+              {
+                'id': 'vid_ok',
+                'name': 'Aula 01.mp4',
+                'mimeType': 'video/mp4',
+                'modifiedTime': '2026-01-10T10:00:00Z',
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final auth = GoogleAuthService(
+        httpClient: mockHttp,
+        obterDiretorioBase: () async => tempDocs,
+      );
+      await auth.carregarSessao();
+      final drive = GoogleDriveService(authService: auth, httpClient: mockHttp);
+
+      // 1) Falha de rede não grava 0% no cache
+      falharRede = true;
+      final statsErro = await drive.calcularEstatisticasRecursivas(
+        'gdrive://folder/pasta_rede',
+        const {},
+      );
+      expect(statsErro.totalArquivos, 0);
+      expect(drive.obterEstatisticaEmCache('gdrive://folder/pasta_rede'), isNull);
+
+      // 2) Rede volta e primeiro call recebe 401 → renova token e conclui na segunda tentativa
+      falharRede = false;
+      final statsOk = await drive.calcularEstatisticasRecursivas(
+        'gdrive://folder/pasta_rede',
+        const {},
+      );
+      expect(statsOk.totalArquivos, 1);
+      expect(drive.obterEstatisticaEmCache('gdrive://folder/pasta_rede')?.totalArquivos, 1);
+      expect(tentativasDrive, 2);
     });
   });
 }

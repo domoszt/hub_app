@@ -1,40 +1,130 @@
 import 'dart:io';
 
-/// Utilitário multiplataforma (Windows e Linux/Ubuntu) para abrir URLs no navegador
-/// padrão e arquivos/pastas no aplicativo nativo do sistema operacional.
-class PlataformaService {
-  /// Abre uma URL HTTP/HTTPS no navegador padrão sem passar por interpretador de shell
-  /// (evitando truncamento de `&` no `cmd.exe` do Windows).
-  static Future<ProcessResult?> abrirUrl(String url) async {
-    final limpa = url.trim();
-    if (limpa.isEmpty) return null;
+import 'package:path/path.dart' as p;
 
-    if (Platform.isWindows) {
-      return Process.run('rundll32', ['url.dll,FileProtocolHandler', limpa]);
-    }
-    if (Platform.isLinux) {
-      return Process.run('xdg-open', [limpa]);
-    }
-    if (Platform.isMacOS) {
-      return Process.run('open', [limpa]);
-    }
-    return null;
+/// Utilitário multiplataforma (Windows e Linux/Ubuntu) para abrir URLs no navegador
+/// padrão e arquivos de estudo no aplicativo nativo, com validações de segurança.
+class PlataformaService {
+  static const Set<String> _extensoesBloqueadas = {
+    '.exe', '.bat', '.cmd', '.com', '.msi', '.msp', '.pif', '.scr',
+    '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.ps1', '.psm1',
+    '.hta', '.lnk', '.reg', '.inf', '.cpl', '.dll', '.sys', '.sh',
+    '.bash', '.zsh', '.run', '.appimage', '.desktop',
+  };
+
+  /// Retorna `true` se a extensão do arquivo for considerada executável/perigosa.
+  static bool eExtensaoPerigosa(String caminhoOuNome) {
+    final ext = p.extension(caminhoOuNome.trim()).toLowerCase();
+    return _extensoesBloqueadas.contains(ext);
   }
 
-  /// Abre um arquivo local (PDF, vídeo no player externo, etc.) no aplicativo padrão do SO.
-  static Future<ProcessResult?> abrirArquivoLocal(String caminho) async {
-    final limpo = caminho.trim();
-    if (limpo.isEmpty) return null;
+  /// Valida se [url] é uma URI HTTP/HTTPS legítima (bloqueando `file://`, `ms-msdt:`, UNC, etc.).
+  static bool eUrlHttpSegura(String url) {
+    final limpa = url.trim();
+    if (limpa.isEmpty ||
+        limpa.contains('\r') ||
+        limpa.contains('\n') ||
+        limpa.contains('\x00')) {
+      return false;
+    }
+    final uri = Uri.tryParse(limpa);
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+  }
+
+  /// Abre uma URL HTTP/HTTPS no navegador padrão sem passar por interpretador de shell.
+  /// No Linux, usa `ProcessStartMode.detached` para não bloquear a Future esperando o navegador fechar.
+  static Future<bool> abrirUrl(String url) async {
+    final limpa = url.trim();
+    if (!eUrlHttpSegura(limpa)) {
+      throw ArgumentError('URL inválida ou esquema não permitido: $limpa');
+    }
 
     if (Platform.isWindows) {
-      return Process.run('explorer', [limpo]);
+      await Process.start(
+        'rundll32',
+        ['url.dll,FileProtocolHandler', limpa],
+        mode: ProcessStartMode.detached,
+      );
+      return true;
     }
     if (Platform.isLinux) {
-      return Process.run('xdg-open', [limpo]);
+      try {
+        await Process.start(
+          'xdg-open',
+          [limpa],
+          mode: ProcessStartMode.detached,
+        );
+        return true;
+      } on ProcessException {
+        await Process.start(
+          'gio',
+          ['open', limpa],
+          mode: ProcessStartMode.detached,
+        );
+        return true;
+      }
     }
     if (Platform.isMacOS) {
-      return Process.run('open', [limpo]);
+      await Process.start('open', [limpa], mode: ProcessStartMode.detached);
+      return true;
     }
-    return null;
+    return false;
+  }
+
+  /// Abre um arquivo local de estudo no aplicativo padrão do SO.
+  /// Bloqueia extensões executáveis/perigosas e verifica se o arquivo existe antes de abrir.
+  static Future<bool> abrirArquivoLocal(String caminho) async {
+    if (caminho.isEmpty ||
+        caminho.contains('\r') ||
+        caminho.contains('\n') ||
+        caminho.contains('\x00')) {
+      return false;
+    }
+    if (eExtensaoPerigosa(caminho)) {
+      throw StateError(
+        'Por segurança, o HUB App bloqueia a execução direta de arquivos do tipo "${p.extension(caminho)}".',
+      );
+    }
+
+    final absoluto = p.absolute(caminho);
+    if (!await File(absoluto).exists()) {
+      throw PathNotFoundException(absoluto, const OSError('Arquivo não encontrado'));
+    }
+
+    if (Platform.isWindows) {
+      // Usa FileProtocolHandler com URI file:// para evitar bugs de vírgula/flags do explorer.exe
+      final uriFile = Uri.file(absoluto, windows: true).toString();
+      await Process.start(
+        'rundll32',
+        ['url.dll,FileProtocolHandler', uriFile],
+        mode: ProcessStartMode.detached,
+      );
+      return true;
+    }
+    if (Platform.isLinux) {
+      final uriFile = Uri.file(absoluto).toString();
+      try {
+        await Process.start(
+          'xdg-open',
+          [uriFile],
+          mode: ProcessStartMode.detached,
+        );
+        return true;
+      } on ProcessException {
+        await Process.start(
+          'gio',
+          ['open', uriFile],
+          mode: ProcessStartMode.detached,
+        );
+        return true;
+      }
+    }
+    if (Platform.isMacOS) {
+      await Process.start('open', [absoluto], mode: ProcessStartMode.detached);
+      return true;
+    }
+    return false;
   }
 }

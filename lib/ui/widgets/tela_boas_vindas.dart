@@ -23,6 +23,7 @@ class TelaBoasVindas extends StatelessWidget {
   final bool driveConectado;
   final String? emailDrive;
   final StatusSync statusSync;
+  final bool abrindoCurso;
   final VoidCallback? onGerenciarGoogleDrive;
   final String Function(String chave)? resolverNomeAnotacao;
   final VoidCallback onRetomarAula;
@@ -47,6 +48,7 @@ class TelaBoasVindas extends StatelessWidget {
     this.driveConectado = false,
     this.emailDrive,
     this.statusSync = StatusSync.desconectado,
+    this.abrindoCurso = false,
     this.onGerenciarGoogleDrive,
     this.resolverNomeAnotacao,
     required this.onRetomarAula,
@@ -80,9 +82,24 @@ class TelaBoasVindas extends StatelessWidget {
           ],
         ),
       ),
-      child: _ePrimeiroUso
-          ? _buildPrimeiroUso(context)
-          : _buildUsuarioRecorrente(context),
+      child: Stack(
+        children: [
+          _ePrimeiroUso
+              ? _buildPrimeiroUso(context)
+              : _buildUsuarioRecorrente(context),
+          if (abrindoCurso)
+            const Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: LinearProgressIndicator(
+                minHeight: 3,
+                color: Colors.blueAccent,
+                backgroundColor: Colors.transparent,
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -137,7 +154,7 @@ class TelaBoasVindas extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               Text(
-                'Transforme suas pastas locais de cursos em um espaço organizado\ncom progresso automático, player integrado e anotações.',
+                'Transforme suas pastas locais ou do Google Drive em um espaço organizado\ncom progresso automático, player integrado e anotações.',
                 textAlign: TextAlign.center,
                 style: GoogleFonts.inter(
                   fontSize: 14.5,
@@ -368,10 +385,14 @@ class TelaBoasVindas extends StatelessWidget {
   Widget _buildCardHeroContinuar() {
     final tituloCurso = nomeUltimoCursoOuPasta ??
         ExploradorService.nomeDoCaminho(ultimaPastaValida!);
-    final nomeAula = ultimaAulaValida != null
-        ? ExploradorService.limparExtensao(
-            ExploradorService.nomeDoCaminho(ultimaAulaValida!),
-          )
+    final nomeAulaBruto = (nomeUltimaAula != null && nomeUltimaAula!.trim().isNotEmpty)
+        ? nomeUltimaAula!
+        : (ultimaAulaValida != null
+            ? (nomeDaChaveSync(ultimaAulaValida!) ??
+                ExploradorService.nomeDoCaminho(ultimaAulaValida!))
+            : null);
+    final nomeAula = nomeAulaBruto != null
+        ? ExploradorService.limparExtensao(nomeAulaBruto)
         : null;
     final stats = estatisticasUltimaPasta;
     final progressoAula = progressoUltimaAula;
@@ -788,6 +809,14 @@ class _CardCursoHomeState extends State<_CardCursoHome> {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
+                  if (concluido && (widget.eDrive || widget.vinculadoDrive)) ...[
+                    const SizedBox(width: 6),
+                    Icon(
+                      widget.eDrive ? Icons.cloud_rounded : Icons.cloud_sync_rounded,
+                      color: Colors.white54,
+                      size: 14,
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 12),
@@ -879,12 +908,15 @@ class _CardAdicionarCursoHomeState extends State<_CardAdicionarCursoHome> {
                   color: _hover ? Colors.white : Colors.white60,
                 ),
                 const SizedBox(width: 6),
-                Text(
-                  'Adicionar curso',
-                  style: GoogleFonts.inter(
-                    color: _hover ? Colors.white : Colors.white60,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500,
+                Flexible(
+                  child: Text(
+                    'Adicionar curso',
+                    style: GoogleFonts.inter(
+                      color: _hover ? Colors.white : Colors.white60,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ],

@@ -57,7 +57,7 @@ class PlayerVideoScreen extends StatefulWidget {
   State<PlayerVideoScreen> createState() => _PlayerVideoScreenState();
 }
 
-class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
+class _PlayerVideoScreenState extends State<PlayerVideoScreen> with WindowListener {
   static const List<double> _velocidades = [0.5, 1.0, 1.25, 1.5, 1.75, 2.0];
 
   late final Player _player;
@@ -72,6 +72,7 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
 
   Duration _posicao = Duration.zero;
   Duration _duracao = Duration.zero;
+  double? _valorArrasteSlider;
   bool _reproduzindo = false;
   bool _carregandoVideo = true;
   String? _erroReproducao;
@@ -84,14 +85,18 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
   Timer? _timerOcultarControles;
 
   int? _seekPendenteSegundos;
+  int _versaoCarregamento = 0;
+  bool _jaTentouRefreshDrive = false;
   DateTime _ultimoSalvamento = DateTime.fromMillisecondsSinceEpoch(0);
   bool _salvandoNoFechamento = false;
 
-  String get _caminhoAtual => widget.playlistCaminhos[_indiceAtual];
+  bool get _playlistVazia => widget.playlistCaminhos.isEmpty;
+  String get _caminhoAtual => _playlistVazia ? '' : widget.playlistCaminhos[_indiceAtual];
   String get _chaveProgressoAtual =>
-      widget.resolverChaveProgresso?.call(_caminhoAtual) ?? _caminhoAtual;
-  bool get _eVideoDrive => eArquivoDrive(_caminhoAtual);
+      _playlistVazia ? '' : (widget.resolverChaveProgresso?.call(_caminhoAtual) ?? _caminhoAtual);
+  bool get _eVideoDrive => !_playlistVazia && eArquivoDrive(_caminhoAtual);
   String get _nomeArquivoAtual {
+    if (_playlistVazia) return 'Sem vídeo';
     if (widget.resolverNomeArquivo != null) {
       return widget.resolverNomeArquivo!(_caminhoAtual);
     }
@@ -102,16 +107,19 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
     return ExploradorService.nomeDoCaminho(_caminhoAtual);
   }
   String get _tituloAtual => ExploradorService.limparExtensao(_nomeArquivoAtual);
-  bool get _temAnterior => _indiceAtual > 0;
-  bool get _temProxima => _indiceAtual < widget.playlistCaminhos.length - 1;
+  bool get _temAnterior => !_playlistVazia && _indiceAtual > 0;
+  bool get _temProxima => !_playlistVazia && _indiceAtual < widget.playlistCaminhos.length - 1;
 
   @override
   void initState() {
     super.initState();
-    _indiceAtual = widget.indiceInicial.clamp(0, widget.playlistCaminhos.length - 1);
+    _indiceAtual = _playlistVazia
+        ? 0
+        : widget.indiceInicial.clamp(0, widget.playlistCaminhos.length - 1);
     _velocidadeAtual = widget.velocidadeInicial;
     _progressoLocal = Map<String, ProgressoArquivo>.from(widget.progressoInicial);
     _focusNode = FocusNode();
+    windowManager.addListener(this);
 
     _player = Player(
       configuration: const PlayerConfiguration(
@@ -127,6 +135,12 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
             )
           : const VideoControllerConfiguration(),
     );
+
+    if (_playlistVazia) {
+      _carregandoVideo = false;
+      _erroReproducao = 'Nenhum vídeo disponível na playlist.';
+      return;
+    }
 
     _subscriptions.addAll([
       _player.stream.playing.listen((playing) {
@@ -181,6 +195,18 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
       _player.stream.error.listen((erro) {
         debugPrint('Erro media_kit/libmpv: $erro');
         if (!mounted) return;
+        if (_eVideoDrive && !_jaTentouRefreshDrive && widget.googleDriveService != null) {
+          _jaTentouRefreshDrive = true;
+          final posAtual = _posicao.inSeconds;
+          unawaited(
+            _carregarIndice(
+              _indiceAtual,
+              forcarNovoTokenDrive: true,
+              posicaoInicialForcada: posAtual > 0 ? posAtual : null,
+            ),
+          );
+          return;
+        }
         setState(() {
           _carregandoVideo = false;
           _erroReproducao = erro;
@@ -233,7 +259,22 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
   }
 
   @override
+  void onWindowEnterFullScreen() {
+    if (mounted && !_modoCinema) {
+      setState(() => _modoCinema = true);
+    }
+  }
+
+  @override
+  void onWindowLeaveFullScreen() {
+    if (mounted && _modoCinema) {
+      setState(() => _modoCinema = false);
+    }
+  }
+
+  @override
   void dispose() {
+    windowManager.removeListener(this);
     _timerOcultarControles?.cancel();
     if (_modoCinema) {
       windowManager.setFullScreen(false).catchError((_) {});
@@ -255,8 +296,17 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
     } catch (_) {}
   }
 
-  Future<void> _carregarIndice(int novoIndice) async {
-    if (novoIndice < 0 || novoIndice >= widget.playlistCaminhos.length) return;
+  Future<void> _carregarIndice(
+    int novoIndice, {
+    bool forcarNovoTokenDrive = false,
+    int? posicaoInicialForcada,
+  }) async {
+    if (_playlistVazia || novoIndice < 0 || novoIndice >= widget.playlistCaminhos.length) return;
+
+    final versao = ++_versaoCarregamento;
+    if (!forcarNovoTokenDrive) {
+      _jaTentouRefreshDrive = false;
+    }
 
     final caminho = widget.playlistCaminhos[novoIndice];
     final chaveProg = widget.resolverChaveProgresso?.call(caminho) ?? caminho;
@@ -268,19 +318,24 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
       _indiceAtual = novoIndice;
       _posicao = Duration.zero;
       _duracao = Duration.zero;
+      _valorArrasteSlider = null;
       _carregandoVideo = true;
       _erroReproducao = null;
       _controlesVisiveis = true;
-      _seekPendenteSegundos = (!salvo.concluido && salvo.posicaoSegundos > 0)
-          ? salvo.posicaoSegundos
-          : null;
+      _seekPendenteSegundos = posicaoInicialForcada ??
+          ((!salvo.concluido && salvo.posicaoSegundos > 0) ? salvo.posicaoSegundos : null);
     });
+
+    try {
+      await _player.stop();
+    } catch (_) {}
+    if (!mounted || versao != _versaoCarregamento) return;
 
     Media mediaParaAbrir;
     if (eArquivoDrive(caminho)) {
       final drive = widget.googleDriveService;
       if (drive == null) {
-        if (mounted) {
+        if (mounted && versao == _versaoCarregamento) {
           setState(() {
             _carregandoVideo = false;
             _erroReproducao = 'Serviço do Google Drive indisponível para streaming.';
@@ -289,28 +344,31 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
         return;
       }
       try {
-        final streaming = await drive.obterMidiaStreaming(caminho);
+        final streaming = await drive.obterMidiaStreaming(
+          caminho,
+          forcarNovoToken: forcarNovoTokenDrive,
+        );
+        if (!mounted || versao != _versaoCarregamento) return;
         mediaParaAbrir = Media(streaming.url, httpHeaders: streaming.headers);
       } catch (e) {
         debugPrint('Erro ao obter URL de streaming do Drive: $e');
-        if (mounted) {
+        if (mounted && versao == _versaoCarregamento) {
           setState(() {
             _carregandoVideo = false;
             _erroReproducao =
-                'Não foi possível iniciar o streaming do Google Drive.\nVerifique sua conexão ou reconecte sua conta.\n\n$e';
+                'Não foi possível iniciar o streaming do Google Drive.\nVerifique sua conexão ou reconecte sua conta.';
           });
         }
         return;
       }
-      if (!mounted) return;
     } else {
-      if (!await File(caminho).exists()) {
-        if (mounted) {
-          setState(() {
-            _carregandoVideo = false;
-            _erroReproducao = 'Arquivo não encontrado no disco:\n$caminho';
-          });
-        }
+      final existe = await File(caminho).exists();
+      if (!mounted || versao != _versaoCarregamento) return;
+      if (!existe) {
+        setState(() {
+          _carregandoVideo = false;
+          _erroReproducao = 'Arquivo não encontrado no disco:\n$caminho';
+        });
         return;
       }
       mediaParaAbrir = Media(caminho);
@@ -319,10 +377,11 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
     widget.onAulaTrocada(caminho);
     try {
       await _player.open(mediaParaAbrir, play: true);
+      if (!mounted || versao != _versaoCarregamento) return;
       await _player.setRate(_velocidadeAtual);
     } catch (e) {
       debugPrint('Erro ao abrir mídia: $e');
-      if (mounted) {
+      if (mounted && versao == _versaoCarregamento) {
         setState(() {
           _carregandoVideo = false;
           _erroReproducao = 'Erro ao abrir vídeo: $e';
@@ -335,8 +394,12 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
     required bool forcar,
     bool forcarConcluido = false,
   }) {
+    if (_playlistVazia) return;
+    // Nunca sobrescreve progresso salvo enquanto o seek inicial de retomada ainda não executou
+    if (_seekPendenteSegundos != null && !forcarConcluido) return;
+
     final durSeg = _duracao.inSeconds;
-    if (durSeg <= 0) return;
+    if (durSeg <= 0 && !forcarConcluido) return;
 
     final agora = DateTime.now();
     if (!forcar && agora.difference(_ultimoSalvamento).inSeconds < 3) {
@@ -344,14 +407,31 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
     }
     _ultimoSalvamento = agora;
 
-    final posSeg = forcarConcluido ? durSeg : _posicao.inSeconds;
-    final novo = ProgressoArquivo.aPartirDaReproducao(
-      posicaoSegundos: posSeg,
-      duracaoSegundos: durSeg,
-    );
-
     final chaveProg = _chaveProgressoAtual;
     final atual = _progressoLocal[chaveProg];
+
+    ProgressoArquivo novo;
+    if (forcarConcluido && durSeg <= 0) {
+      novo = const ProgressoArquivo(progresso: 1.0, concluido: true);
+    } else {
+      final posSeg = forcarConcluido ? durSeg : _posicao.inSeconds;
+      final calculado = ProgressoArquivo.aPartirDaReproducao(
+        posicaoSegundos: posSeg,
+        duracaoSegundos: durSeg,
+      );
+      // Reassistir uma aula já concluída nunca rebaixa seu status de 100% concluído
+      if (atual != null && atual.concluido && !calculado.concluido) {
+        novo = ProgressoArquivo(
+          progresso: 1.0,
+          concluido: true,
+          posicaoSegundos: calculado.posicaoSegundos,
+          duracaoSegundos: calculado.duracaoSegundos,
+        );
+      } else {
+        novo = calculado;
+      }
+    }
+
     if (atual == novo) return;
 
     final comTs = novo.comTimestamp();
@@ -408,224 +488,250 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
   }
 
   Widget _buildTopoOverlay(ProgressoArquivo registroAtual, bool temNota) {
-    return MouseRegion(
-      onEnter: (_) {
-        _mouseSobreControles = true;
-        _timerOcultarControles?.cancel();
-      },
-      onExit: (_) {
-        _mouseSobreControles = false;
-        _agendarOcultacaoControles();
-      },
-      child: Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Colors.black.withValues(alpha: 0.82),
-              Colors.black.withValues(alpha: 0.45),
-              Colors.transparent,
-            ],
+    final conteudoTopo = Padding(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 22),
+      child: Row(
+        children: [
+          Tooltip(
+            message: 'Voltar para a lista (Esc)',
+            child: TextButton.icon(
+              onPressed: _sairDoPlayer,
+              icon: const Icon(Icons.arrow_back_rounded, color: Colors.white, size: 18),
+              label: Text(
+                'Voltar',
+                style: GoogleFonts.inter(
+                  color: Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                backgroundColor: Colors.black.withValues(alpha: 0.48),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  side: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
+                ),
+              ),
+            ),
           ),
-        ),
-        child: DragToMoveArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 22),
-            child: Row(
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Tooltip(
-                  message: 'Voltar para a lista (Esc)',
-                  child: TextButton.icon(
-                    onPressed: _sairDoPlayer,
-                    icon: const Icon(Icons.arrow_back_rounded, color: Colors.white, size: 18),
-                    label: Text(
-                      'Voltar',
-                      style: GoogleFonts.inter(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    style: TextButton.styleFrom(
-                      backgroundColor: Colors.black.withValues(alpha: 0.48),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        side: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
-                      ),
-                    ),
+                Text(
+                  _tituloAtual,
+                  style: GoogleFonts.inter(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
                   ),
+                  overflow: TextOverflow.ellipsis,
                 ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _tituloAtual,
-                        style: GoogleFonts.inter(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Aula ${_indiceAtual + 1} de ${widget.playlistCaminhos.length}',
-                        style: GoogleFonts.inter(
-                          color: Colors.white70,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (registroAtual.concluido) ...[
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: Colors.green.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: Colors.green.withValues(alpha: 0.5)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.check_circle, color: Colors.green, size: 15),
-                        const SizedBox(width: 6),
-                        Text(
-                          'Concluída',
-                          style: GoogleFonts.inter(
-                            color: Colors.green,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                ],
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    _timerOcultarControles?.cancel();
-                    await widget.onAbrirAnotacao(
-                      _chaveProgressoAtual,
-                      _nomeArquivoAtual,
-                      posicaoAtualVideo: _posicao,
-                      onPularParaTempo: (tempo) {
-                        final alvo = _duracao.inSeconds > 0
-                            ? Duration(seconds: tempo.inSeconds.clamp(0, _duracao.inSeconds))
-                            : tempo;
-                        _player.seek(alvo);
-                      },
-                    );
-                    if (mounted) {
-                      setState(() {});
-                      _focusNode.requestFocus();
-                      _agendarOcultacaoControles();
-                    }
-                  },
-                  icon: Icon(
-                    temNota ? Icons.note_alt_rounded : Icons.note_add_outlined,
-                    size: 16,
-                    color: temNota ? Colors.amber : Colors.white,
-                  ),
-                  label: Text(
-                    temNota ? 'Anotação' : 'Anotar',
-                    style: TextStyle(color: temNota ? Colors.amber : Colors.white),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: Colors.black.withValues(alpha: 0.35),
-                    side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Tooltip(
-                  message: _eVideoDrive
-                      ? 'Abrir no navegador (Google Drive)'
-                      : 'Abrir no player externo',
-                  child: OutlinedButton.icon(
-                    onPressed: _abrirNoExterno,
-                    icon: const Icon(Icons.open_in_new_rounded, size: 15, color: Colors.white),
-                    label: Text(
-                      _eVideoDrive ? 'Abrir no navegador' : 'Player externo',
-                      style: const TextStyle(color: Colors.white, fontSize: 12.5),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor: Colors.black.withValues(alpha: 0.35),
-                      side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
-                    ),
+                const SizedBox(height: 2),
+                Text(
+                  _playlistVazia
+                      ? 'Playlist vazia'
+                      : 'Aula ${_indiceAtual + 1} de ${widget.playlistCaminhos.length}',
+                  style: GoogleFonts.inter(
+                    color: Colors.white70,
+                    fontSize: 12,
                   ),
                 ),
               ],
             ),
           ),
+          if (registroAtual.concluido) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: Colors.green.withValues(alpha: 0.2),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.green.withValues(alpha: 0.5)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.check_circle, color: Colors.green, size: 15),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Concluída',
+                    style: GoogleFonts.inter(
+                      color: Colors.green,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+          ],
+          if (!_playlistVazia) ...[
+            OutlinedButton.icon(
+              onPressed: () async {
+                _timerOcultarControles?.cancel();
+                await widget.onAbrirAnotacao(
+                  _chaveProgressoAtual,
+                  _nomeArquivoAtual,
+                  posicaoAtualVideo: _posicao,
+                  onPularParaTempo: (tempo) {
+                    final alvo = _duracao.inSeconds > 0
+                        ? Duration(seconds: tempo.inSeconds.clamp(0, _duracao.inSeconds))
+                        : tempo;
+                    _player.seek(alvo);
+                  },
+                );
+                if (mounted) {
+                  setState(() {});
+                  _focusNode.requestFocus();
+                  _agendarOcultacaoControles();
+                }
+              },
+              icon: Icon(
+                temNota ? Icons.note_alt_rounded : Icons.note_add_outlined,
+                size: 16,
+                color: temNota ? Colors.amber : Colors.white,
+              ),
+              label: Text(
+                temNota ? 'Anotação' : 'Anotar',
+                style: TextStyle(color: temNota ? Colors.amber : Colors.white),
+              ),
+              style: OutlinedButton.styleFrom(
+                backgroundColor: Colors.black.withValues(alpha: 0.35),
+                side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Tooltip(
+              message: _eVideoDrive
+                  ? 'Abrir no navegador (Google Drive)'
+                  : 'Abrir no player externo',
+              child: OutlinedButton.icon(
+                onPressed: _abrirNoExterno,
+                icon: const Icon(Icons.open_in_new_rounded, size: 15, color: Colors.white),
+                label: Text(
+                  _eVideoDrive ? 'Abrir no navegador' : 'Player externo',
+                  style: const TextStyle(color: Colors.white, fontSize: 12.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: Colors.black.withValues(alpha: 0.35),
+                  side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    return Focus(
+      canRequestFocus: false,
+      descendantsAreFocusable: false,
+      child: MouseRegion(
+        onEnter: (_) {
+          _mouseSobreControles = true;
+          _timerOcultarControles?.cancel();
+        },
+        onExit: (_) {
+          _mouseSobreControles = false;
+          _agendarOcultacaoControles();
+        },
+        child: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.black.withValues(alpha: 0.82),
+                Colors.black.withValues(alpha: 0.45),
+                Colors.transparent,
+              ],
+            ),
+          ),
+          child: _modoCinema ? conteudoTopo : DragToMoveArea(child: conteudoTopo),
         ),
       ),
     );
   }
 
   Widget _buildControlesInferioresOverlay(double sliderVal, double sliderMax) {
-    return MouseRegion(
-      onEnter: (_) {
-        _mouseSobreControles = true;
-        _timerOcultarControles?.cancel();
-      },
-      onExit: (_) {
-        _mouseSobreControles = false;
-        _agendarOcultacaoControles();
-      },
-      child: Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.bottomCenter,
-            end: Alignment.topCenter,
-            colors: [
-              Colors.black.withValues(alpha: 0.88),
-              Colors.black.withValues(alpha: 0.50),
-              Colors.transparent,
-            ],
+    final podeBuscar = _duracao.inSeconds > 0;
+    final valorExibido = (_valorArrasteSlider ?? sliderVal).clamp(0.0, sliderMax);
+    final posicaoExibida = _valorArrasteSlider != null
+        ? Duration(seconds: _valorArrasteSlider!.round())
+        : _posicao;
+
+    return Focus(
+      canRequestFocus: false,
+      descendantsAreFocusable: false,
+      child: MouseRegion(
+        onEnter: (_) {
+          _mouseSobreControles = true;
+          _timerOcultarControles?.cancel();
+        },
+        onExit: (_) {
+          _mouseSobreControles = false;
+          _agendarOcultacaoControles();
+        },
+        child: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.bottomCenter,
+              end: Alignment.topCenter,
+              colors: [
+                Colors.black.withValues(alpha: 0.88),
+                Colors.black.withValues(alpha: 0.50),
+                Colors.transparent,
+              ],
+            ),
           ),
-        ),
-        padding: const EdgeInsets.fromLTRB(20, 28, 20, 14),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                SizedBox(
-                  width: 60,
-                  child: Text(
-                    formatarDuracao(_posicao),
-                    style: GoogleFonts.inter(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+          padding: const EdgeInsets.fromLTRB(20, 28, 20, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  SizedBox(
+                    width: 60,
+                    child: Text(
+                      formatarDuracao(posicaoExibida),
+                      style: GoogleFonts.inter(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
-                ),
-                Expanded(
-                  child: SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      trackHeight: 4,
-                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                    ),
-                    child: Slider(
-                      value: sliderVal,
-                      min: 0.0,
-                      max: sliderMax,
-                      activeColor: Colors.blueAccent,
-                      inactiveColor: Colors.white24,
-                      onChanged: (valor) {
-                        _mostrarControlesTemporariamente();
-                        _player.seek(Duration(seconds: valor.round()));
-                      },
+                  Expanded(
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 4,
+                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                      ),
+                      child: Slider(
+                        value: valorExibido,
+                        min: 0.0,
+                        max: sliderMax,
+                        activeColor: Colors.blueAccent,
+                        inactiveColor: Colors.white24,
+                        onChanged: podeBuscar
+                            ? (valor) {
+                                _mostrarControlesTemporariamente();
+                                setState(() => _valorArrasteSlider = valor);
+                              }
+                            : null,
+                        onChangeEnd: podeBuscar
+                            ? (valor) {
+                                setState(() => _valorArrasteSlider = null);
+                                _player.seek(Duration(seconds: valor.round()));
+                                _focusNode.requestFocus();
+                              }
+                            : null,
+                      ),
                     ),
                   ),
-                ),
                 SizedBox(
                   width: 60,
                   child: Text(
@@ -733,17 +839,18 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                IconButton(
-                  icon: Icon(
-                    _modoCinema ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+                  IconButton(
+                    icon: Icon(
+                      _modoCinema ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+                    ),
+                    color: Colors.white,
+                    tooltip: _modoCinema ? 'Sair da tela cheia (F)' : 'Tela cheia (F)',
+                    onPressed: () => _definirTelaCheia(!_modoCinema),
                   ),
-                  color: Colors.white,
-                  tooltip: _modoCinema ? 'Sair da tela cheia (F)' : 'Tela cheia (F)',
-                  onPressed: () => _definirTelaCheia(!_modoCinema),
-                ),
-              ],
-            ),
-          ],
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -876,15 +983,20 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
                                     foregroundColor: Colors.white,
                                   ),
                                 ),
-                                OutlinedButton.icon(
-                                  onPressed: _abrirNoExterno,
-                                  icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                                  label: const Text('Abrir no player externo'),
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: Colors.white70,
-                                    side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
+                                if (!_playlistVazia)
+                                  OutlinedButton.icon(
+                                    onPressed: _abrirNoExterno,
+                                    icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                                    label: Text(
+                                      _eVideoDrive
+                                          ? 'Abrir no navegador'
+                                          : 'Abrir no player externo',
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: Colors.white70,
+                                      side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
+                                    ),
                                   ),
-                                ),
                               ],
                             ),
                           ],

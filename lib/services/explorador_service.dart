@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import '../models/item_explorador.dart';
 import '../models/preferencias_listagem.dart';
 import '../models/progresso_arquivo.dart';
+import 'plataforma_service.dart';
 
 /// Resultado do carregamento assíncrono de uma pasta.
 class ConteudoPastaCarregado {
@@ -29,30 +30,45 @@ class ExploradorService {
 
   final Map<String, EstatisticasProgresso> _cacheEstatisticas = {};
 
-  /// Normaliza caminho usando `package:path`, preservando raízes como `D:\`
-  /// e chaves virtuais (`gdrive://...` e `sync://...`).
+  /// Normaliza caminho usando `package:path`, preservando raízes como `D:\`,
+  /// chaves virtuais (`gdrive://...` e `sync://...`) e espaços finais legítimos no Linux.
+  /// No Windows, padroniza a letra do drive para maiúscula (`d:\` → `D:\`).
   static String normalizarCaminho(String caminho) {
-    final limpo = caminho.trim();
-    if (limpo.isEmpty || eChaveVirtual(limpo)) return limpo;
-    return p.normalize(limpo);
+    if (caminho.isEmpty) return caminho;
+    final trimmed = caminho.trim();
+    if (trimmed.isEmpty) return '';
+    if (eChaveVirtual(trimmed)) return trimmed;
+    var norm = p.normalize(Platform.isWindows ? trimmed : caminho);
+    if (Platform.isWindows && norm.length >= 2 && norm[1] == ':') {
+      norm = '${norm[0].toUpperCase()}${norm.substring(1)}';
+    }
+    return norm;
   }
 
   /// Se [caminhoLocal] pertencer a algum curso local vinculado a uma pasta do Google Drive,
-  /// retorna a chave canônica `sync://<driveFolderId>/<caminhoRelativo>`. Caso contrário, `null`.
+  /// retorna a chave canônica `sync://<driveFolderId>/<caminhoRelativo>` escolhendo
+  /// o vínculo de prefixo mais específico. Caso contrário, retorna `null`.
   static String? resolverChaveSyncLocal(
     String caminhoLocal,
     Map<String, String> vinculosDrive,
   ) {
     if (vinculosDrive.isEmpty || eChaveVirtual(caminhoLocal)) return null;
     final norm = normalizarCaminho(caminhoLocal);
+    String? melhorRaiz;
+    String? melhorDrive;
     for (final entry in vinculosDrive.entries) {
       final raizLocal = normalizarCaminho(entry.key);
       if (estaDentroDaRaiz(norm, raizLocal) && !p.equals(norm, raizLocal)) {
-        final relativo = p.relative(norm, from: raizLocal);
-        return criarChaveSyncRelativa(entry.value, relativo);
+        if (melhorRaiz == null || raizLocal.length > melhorRaiz.length) {
+          melhorRaiz = raizLocal;
+          melhorDrive = entry.value;
+        }
       }
     }
-    return null;
+    if (melhorRaiz == null || melhorDrive == null) return null;
+    final relativo = p.relative(norm, from: melhorRaiz);
+    final partes = p.split(relativo);
+    return criarChaveSyncRelativa(melhorDrive, partes.join('/'));
   }
 
   /// Retorna o nome exibível do diretório/arquivo, preservando raízes como `D:\`.
@@ -88,8 +104,10 @@ class ExploradorService {
     return normalizarCaminho(p.join(nova, relativo));
   }
 
-  /// Remove extensão real de arquivo sem truncar pontos internos (ex.: `Aula 01 - Art. 5`).
+  /// Remove extensão real de arquivo sem truncar pontos internos (ex.: `Aula 01 - Art. 5`)
+  /// e **nunca** oculta extensões executáveis/perigosas (ex.: `Aula 01.pdf.exe`).
   static String limparExtensao(String nome) {
+    if (PlataformaService.eExtensaoPerigosa(nome)) return nome;
     final ultimoPonto = nome.lastIndexOf('.');
     if (ultimoPonto <= 0 || ultimoPonto == nome.length - 1) {
       return nome;
@@ -161,6 +179,26 @@ class ExploradorService {
     return arvore;
   }
 
+  /// Resolve `Link` para `Directory` ou `File` quando o alvo existir; ignora links quebrados.
+  Future<FileSystemEntity?> _resolverEntidade(FileSystemEntity entidade) async {
+    if (entidade is! Link) return entidade;
+    try {
+      final tipo = await FileSystemEntity.type(entidade.path, followLinks: true);
+      if (tipo == FileSystemEntityType.directory) return Directory(entidade.path);
+      if (tipo == FileSystemEntityType.file) return File(entidade.path);
+    } catch (_) {}
+    return null;
+  }
+
+  /// Caminho canônico do diretório (resolvendo symlinks) para detecção de ciclos.
+  String _caminhoCanonicoDir(String caminho) {
+    try {
+      return normalizarCaminho(Directory(caminho).resolveSymbolicLinksSync());
+    } catch (_) {
+      return normalizarCaminho(caminho);
+    }
+  }
+
   /// Carrega conteúdo e datas de modificação de uma pasta de forma 100% assíncrona.
   Future<ConteudoPastaCarregado> carregarPasta(String caminho) async {
     final caminhoNorm = normalizarCaminho(caminho);
@@ -173,9 +211,12 @@ class ExploradorService {
     final entidades = <FileSystemEntity>[];
     final datas = <String, DateTime>{};
 
-    await for (final entidade in diretorio.list(followLinks: false)) {
-      final nome = nomeDoCaminho(entidade.path);
+    await for (final bruta in diretorio.list(followLinks: false)) {
+      final nome = nomeDoCaminho(bruta.path);
       if (nome.startsWith('.')) continue;
+
+      final entidade = await _resolverEntidade(bruta);
+      if (entidade == null) continue;
 
       entidades.add(entidade);
       try {
@@ -303,6 +344,7 @@ class ExploradorService {
       int comparacao = 0;
       if (criterio == CriterioOrdenacao.nome) {
         comparacao = comparacaoNatural(a.nome.toLowerCase(), b.nome.toLowerCase());
+        if (comparacao == 0) comparacao = a.nome.compareTo(b.nome);
       } else {
         comparacao = a.dataModificacao.compareTo(b.dataModificacao);
       }
@@ -377,25 +419,37 @@ class ExploradorService {
     }).toList();
   }
 
-  /// Lista recursivamente todos os caminhos normalizados de arquivos de estudo dentro de uma pasta.
-  Future<List<String>> listarArquivosDeEstudoRecursivo(String caminhoPasta) async {
+  /// Lista recursivamente todos os caminhos normalizados de arquivos de estudo dentro de uma pasta,
+  /// resolvendo symlinks válidos com proteção contra ciclos.
+  Future<List<String>> listarArquivosDeEstudoRecursivo(
+    String caminhoPasta, {
+    Set<String>? visitados,
+  }) async {
     final norm = normalizarCaminho(caminhoPasta);
     final resultado = <String>[];
+    final vistos = visitados ?? <String>{};
+    final canonico = _caminhoCanonicoDir(norm);
+    if (!vistos.add(canonico)) return resultado;
 
     try {
       final diretorio = Directory(norm);
       if (!await diretorio.exists()) return resultado;
 
-      await for (final entidade in diretorio.list(followLinks: false)) {
-        final nome = nomeDoCaminho(entidade.path);
+      await for (final bruta in diretorio.list(followLinks: false)) {
+        final nome = nomeDoCaminho(bruta.path);
         if (nome.startsWith('.')) continue;
+
+        final entidade = await _resolverEntidade(bruta);
+        if (entidade == null) continue;
 
         if (entidade is File) {
           if (eArquivoDeEstudo(nome)) {
             resultado.add(normalizarCaminho(entidade.path));
           }
         } else if (entidade is Directory) {
-          resultado.addAll(await listarArquivosDeEstudoRecursivo(entidade.path));
+          resultado.addAll(
+            await listarArquivosDeEstudoRecursivo(entidade.path, visitados: vistos),
+          );
         }
       }
     } catch (_) {
@@ -416,15 +470,21 @@ class ExploradorService {
   }
 
   /// Calcula recursivamente estatísticas de uma pasta e de suas subpastas
-  /// considerando apenas arquivos de estudo (vídeos e textos), com cache e `followLinks: false`.
+  /// considerando apenas arquivos de estudo (vídeos e textos), com cache e
+  /// proteção contra ciclos em symlinks.
   Future<EstatisticasProgresso> calcularEstatisticasRecursivas(
     String caminhoPasta,
     Map<String, ProgressoArquivo> progressoGlobal, {
     Map<String, String> vinculosDrive = const {},
+    Set<String>? visitados,
   }) async {
     final norm = normalizarCaminho(caminhoPasta);
     final cached = _cacheEstatisticas[norm];
     if (cached != null) return cached;
+
+    final vistos = visitados ?? <String>{};
+    final canonico = _caminhoCanonicoDir(norm);
+    if (!vistos.add(canonico)) return EstatisticasProgresso.vazia;
 
     int totalArquivos = 0;
     int arquivosConcluidos = 0;
@@ -433,9 +493,12 @@ class ExploradorService {
     try {
       final diretorio = Directory(norm);
       if (await diretorio.exists()) {
-        await for (final entidade in diretorio.list(followLinks: false)) {
-          final nome = nomeDoCaminho(entidade.path);
+        await for (final bruta in diretorio.list(followLinks: false)) {
+          final nome = nomeDoCaminho(bruta.path);
           if (nome.startsWith('.')) continue;
+
+          final entidade = await _resolverEntidade(bruta);
+          if (entidade == null) continue;
 
           if (entidade is File) {
             if (!eArquivoDeEstudo(nome)) continue;
@@ -455,6 +518,7 @@ class ExploradorService {
               entidade.path,
               progressoGlobal,
               vinculosDrive: vinculosDrive,
+              visitados: vistos,
             );
             totalArquivos += statsFilho.totalArquivos;
             arquivosConcluidos += statsFilho.arquivosConcluidos;

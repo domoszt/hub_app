@@ -68,7 +68,10 @@ class ProgressoArquivo {
 
     int parseIntSeguro(dynamic v) {
       if (v is int) return v < 0 ? 0 : v;
-      if (v is num) return v < 0 ? 0 : v.round();
+      if (v is num) {
+        if (!v.isFinite || v < 0) return 0;
+        return v.round();
+      }
       if (v is String) {
         final parsed = int.tryParse(v) ?? 0;
         return parsed < 0 ? 0 : parsed;
@@ -76,22 +79,34 @@ class ProgressoArquivo {
       return 0;
     }
 
+    final durSeg = parseIntSeguro(raw['duracaoSegundos']);
+    var posSeg = parseIntSeguro(raw['posicaoSegundos']);
+    if (durSeg > 0 && posSeg > durSeg) {
+      posSeg = durSeg;
+    }
+    if (concluido && progresso < 1.0) {
+      progresso = 1.0;
+    }
+
     return ProgressoArquivo(
       progresso: progresso,
       concluido: concluido,
-      posicaoSegundos: parseIntSeguro(raw['posicaoSegundos']),
-      duracaoSegundos: parseIntSeguro(raw['duracaoSegundos']),
+      posicaoSegundos: posSeg,
+      duracaoSegundos: durSeg,
       atualizadoEmMs: parseIntSeguro(raw['atualizadoEmMs']),
     );
   }
 
-  Map<String, dynamic> toJson() => {
-        'progresso': progresso.clamp(0.0, 1.0),
-        'concluido': concluido,
-        if (posicaoSegundos > 0) 'posicaoSegundos': posicaoSegundos,
-        if (duracaoSegundos > 0) 'duracaoSegundos': duracaoSegundos,
-        if (atualizadoEmMs > 0) 'atualizadoEmMs': atualizadoEmMs,
-      };
+  Map<String, dynamic> toJson() {
+    final progSeguro = progresso.isFinite ? progresso.clamp(0.0, 1.0) : 0.0;
+    return {
+      'progresso': progSeguro,
+      'concluido': concluido,
+      if (posicaoSegundos > 0) 'posicaoSegundos': posicaoSegundos,
+      if (duracaoSegundos > 0) 'duracaoSegundos': duracaoSegundos,
+      if (atualizadoEmMs > 0) 'atualizadoEmMs': atualizadoEmMs,
+    };
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -191,12 +206,14 @@ class EstadoApp {
   final String? ultimoCursoRaiz;
   final String? ultimaAulaAberta;
   final double velocidadeReproducao;
+  final int velocidadeAtualizadaEmMs;
 
   const EstadoApp({
     this.ultimaPastaAberta,
     this.ultimoCursoRaiz,
     this.ultimaAulaAberta,
     this.velocidadeReproducao = 1.0,
+    this.velocidadeAtualizadaEmMs = 0,
   });
 
   static const EstadoApp vazio = EstadoApp();
@@ -205,14 +222,20 @@ class EstadoApp {
     if (raw is! Map) return vazio;
     double vel = 1.0;
     final velRaw = raw['velocidadeReproducao'];
-    if (velRaw is num) {
-      vel = velRaw.toDouble().clamp(0.5, 2.5);
+    if (velRaw is num && velRaw.isFinite) {
+      vel = velRaw.toDouble().clamp(0.5, 2.0);
+    }
+    int velTs = 0;
+    final velTsRaw = raw['velocidadeAtualizadaEmMs'];
+    if (velTsRaw is num && velTsRaw.isFinite && velTsRaw >= 0) {
+      velTs = velTsRaw.toInt();
     }
     return EstadoApp(
       ultimaPastaAberta: raw['ultimaPastaAberta'] is String ? raw['ultimaPastaAberta'] as String : null,
       ultimoCursoRaiz: raw['ultimoCursoRaiz'] is String ? raw['ultimoCursoRaiz'] as String : null,
       ultimaAulaAberta: raw['ultimaAulaAberta'] is String ? raw['ultimaAulaAberta'] as String : null,
       velocidadeReproducao: vel,
+      velocidadeAtualizadaEmMs: velTs,
     );
   }
 
@@ -220,6 +243,10 @@ class EstadoApp {
         if (ultimaPastaAberta != null) 'ultimaPastaAberta': ultimaPastaAberta,
         if (ultimoCursoRaiz != null) 'ultimoCursoRaiz': ultimoCursoRaiz,
         if (ultimaAulaAberta != null) 'ultimaAulaAberta': ultimaAulaAberta,
-        'velocidadeReproducao': velocidadeReproducao,
+        'velocidadeReproducao': velocidadeReproducao.isFinite
+            ? velocidadeReproducao.clamp(0.5, 2.0)
+            : 1.0,
+        if (velocidadeAtualizadaEmMs > 0)
+          'velocidadeAtualizadaEmMs': velocidadeAtualizadaEmMs,
       };
 }

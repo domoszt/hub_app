@@ -29,14 +29,21 @@ String criarChaveArquivoDrive(String fileId) => '$_prefixoArquivoDrive${fileId.t
 
 /// Cria chave canônica de sincronização entre pasta local (Windows) e pasta do Google Drive (Ubuntu):
 /// `sync://<driveFolderId>/<caminhoRelativoComBarras>`.
+/// Normaliza espaços nas pontas dos segmentos e bloqueia traversal (`..`).
 String criarChaveSyncRelativa(String driveFolderIdOuChave, String caminhoRelativo) {
-  final id = extrairIdDrive(driveFolderIdOuChave) ?? driveFolderIdOuChave.trim();
+  final idBruto = eChaveDrive(driveFolderIdOuChave)
+      ? (extrairIdDrive(driveFolderIdOuChave) ?? '')
+      : driveFolderIdOuChave.trim();
+  if (idBruto.isEmpty) {
+    throw ArgumentError('ID de pasta do Google Drive inválido para chave sync.');
+  }
   final relLimpo = caminhoRelativo
       .replaceAll('\\', '/')
       .split('/')
-      .where((seg) => seg.trim().isNotEmpty && seg != '.')
+      .map((seg) => seg.trim())
+      .where((seg) => seg.isNotEmpty && seg != '.' && seg != '..')
       .join('/');
-  return '$_prefixoSync$id/$relLimpo';
+  return '$_prefixoSync$idBruto/$relLimpo';
 }
 
 /// Extrai o nome do arquivo (último segmento) de uma chave `sync://<id>/<relativo>`.

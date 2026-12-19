@@ -25,6 +25,12 @@ Future<String?> mostrarDialogoNomearCurso(
               border: OutlineInputBorder(),
             ),
             autofocus: true,
+            onSubmitted: (_) {
+              final nome = controller.text.trim().isEmpty
+                  ? nomeSugerido
+                  : controller.text.trim();
+              Navigator.pop(context, nome);
+            },
           ),
           actions: [
             TextButton(
@@ -169,10 +175,13 @@ Future<String?> mostrarDialogoAnotacao(
                               ),
                             ),
                             const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: minutagens.map((item) {
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 110),
+                              child: SingleChildScrollView(
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: minutagens.map((item) {
                                 return ActionChip(
                                   avatar: const Icon(
                                     Icons.play_arrow_rounded,
@@ -195,7 +204,9 @@ Future<String?> mostrarDialogoAnotacao(
                                     onPularParaTempo(item.tempo);
                                   },
                                 );
-                              }).toList(),
+                                  }).toList(),
+                                ),
+                              ),
                             ),
                           ],
                         ),
@@ -316,11 +327,17 @@ Future<ProgressoArquivo?> mostrarDialogoProgresso(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                 ),
                 onPressed: () {
+                  final durSeg = progressoAtual.duracaoSegundos;
+                  final posSeg = concluidoTemporario
+                      ? durSeg
+                      : (durSeg > 0 ? (progressoTemporario * durSeg).round() : 0);
                   Navigator.pop(
                     context,
                     ProgressoArquivo(
                       progresso: progressoTemporario,
                       concluido: concluidoTemporario,
+                      posicaoSegundos: posSeg,
+                      duracaoSegundos: durSeg,
                     ),
                   );
                 },

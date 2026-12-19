@@ -1,10 +1,12 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hub_app/models/item_explorador.dart';
 import 'package:hub_app/models/preferencias_listagem.dart';
 import 'package:hub_app/models/progresso_arquivo.dart';
 import 'package:hub_app/services/armazenamento_service.dart';
 import 'package:hub_app/services/explorador_service.dart';
+import 'package:hub_app/services/plataforma_service.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
@@ -279,6 +281,87 @@ void main() {
       File(p.join(tempDocs.path, 'hub_progresso.json')).writeAsStringSync('{corrompido');
       final progresso = await service.carregarProgresso();
       expect(progresso, isEmpty);
+    });
+
+    test('recupera dados automaticamente do .bak quando o JSON principal corrompe', () async {
+      await service.salvarProgresso({
+        'sync://pasta1/aula01.mp4': const ProgressoArquivo(progresso: 0.75, concluido: false),
+      });
+      await service.salvarProgresso({
+        'sync://pasta1/aula01.mp4': const ProgressoArquivo(progresso: 1.0, concluido: true),
+      });
+
+      // Corrompe o arquivo principal (mantendo o .bak da gravação anterior)
+      File(p.join(tempDocs.path, 'hub_progresso.json')).writeAsStringSync('{truncado');
+
+      final recuperado = await service.carregarProgresso();
+      expect(recuperado['sync://pasta1/aula01.mp4']?.progresso, 0.75);
+    });
+
+    test('salva e recarrega tombstones de cursos do Drive removidos', () async {
+      await service.salvarCursosDriveRemovidos({
+        'gdrive://folder/abc123': 1700000000000,
+      });
+      final tombstones = await service.carregarCursosDriveRemovidos();
+      expect(tombstones['gdrive://folder/abc123'], 1700000000000);
+    });
+  });
+
+  group('Hardening v2.2 — Segurança, NaN/Infinity e chaves sync://', () {
+    test('PlataformaService bloqueia extensões executáveis e URLs não-HTTP', () {
+      expect(PlataformaService.eExtensaoPerigosa('instalador.exe'), isTrue);
+      expect(PlataformaService.eExtensaoPerigosa('script.BAT'), isTrue);
+      expect(PlataformaService.eExtensaoPerigosa('payload.ps1'), isTrue);
+      expect(PlataformaService.eExtensaoPerigosa('run.sh'), isTrue);
+      expect(PlataformaService.eExtensaoPerigosa('Aula 01.mp4'), isFalse);
+      expect(PlataformaService.eExtensaoPerigosa('Apostila.pdf'), isFalse);
+
+      expect(PlataformaService.eUrlHttpSegura('https://accounts.google.com/o/oauth2'), isTrue);
+      expect(PlataformaService.eUrlHttpSegura('http://127.0.0.1:8080/callback'), isTrue);
+      expect(PlataformaService.eUrlHttpSegura('file:///C:/Windows/calc.exe'), isFalse);
+      expect(PlataformaService.eUrlHttpSegura('javascript:alert(1)'), isFalse);
+      expect(PlataformaService.eUrlHttpSegura('cmd.exe /c dir'), isFalse);
+    });
+
+    test('limparExtensao nunca oculta extensões executáveis perigosas', () {
+      expect(ExploradorService.limparExtensao('Aula 01.mp4'), 'Aula 01');
+      expect(ExploradorService.limparExtensao('Apostila.pdf.exe'), 'Apostila.pdf.exe');
+      expect(ExploradorService.limparExtensao('resumo.bat'), 'resumo.bat');
+    });
+
+    test('ProgressoArquivo e EstadoApp tratam NaN/Infinity com segurança', () {
+      final p1 = ProgressoArquivo.fromDynamic({
+        'progresso': double.nan,
+        'concluido': false,
+        'posicaoSegundos': double.infinity,
+      });
+      expect(p1.progresso, 0.0);
+      expect(p1.posicaoSegundos, 0);
+
+      final p2 = ProgressoArquivo.fromDynamic({
+        'progresso': 0.2,
+        'concluido': true,
+      });
+      expect(p2.progresso, 1.0);
+      expect(p2.concluido, isTrue);
+
+      final estado = EstadoApp.fromDynamic({
+        'velocidadeReproducao': double.nan,
+        'velocidadeAtualizadaEmMs': 1700000000000,
+      });
+      expect(estado.velocidadeReproducao, 1.0);
+      expect(estado.velocidadeAtualizadaEmMs, 1700000000000);
+    });
+
+    test('criarChaveSyncRelativa sanitiza segmentos vazios e traversal ..', () {
+      expect(
+        criarChaveSyncRelativa('gdrive://folder/abc', '  Mod 01 / ../Aula 01.mp4 '),
+        'sync://abc/Mod 01/Aula 01.mp4',
+      );
+      expect(
+        () => criarChaveSyncRelativa('gdrive://folder/', 'Aula.mp4'),
+        throwsArgumentError,
+      );
     });
   });
 }

@@ -1,11 +1,11 @@
 # HUB App — Plataforma Desktop de Estudos (Windows & Ubuntu Linux)
 
-![Version](https://img.shields.io/badge/Version-2.0.0-3B82F6?style=flat-square)
+![Version](https://img.shields.io/badge/Version-2.2.0-3B82F6?style=flat-square)
 ![Flutter](https://img.shields.io/badge/Flutter-3.44-02569B?style=flat-square&logo=flutter&logoColor=white)
 ![Dart](https://img.shields.io/badge/Dart-3.12-0175C2?style=flat-square&logo=dart&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-Desktop-0078D6?style=flat-square&logo=windows&logoColor=white)
 ![Ubuntu](https://img.shields.io/badge/Ubuntu-Linux%20x64-E95420?style=flat-square&logo=ubuntu&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-29%20passing-22C55E?style=flat-square)
+![Tests](https://img.shields.io/badge/Tests-39%20passing-22C55E?style=flat-square)
 
 O **HUB App** transforma pastas locais de cursos e pastas do **Google Drive** em uma **plataforma completa de estudos multiplataforma** — com player embutido estilo YouTube (offline ou streaming), retomada no segundo exato, anotações com minutagens clicáveis `[mm:ss]` e **sincronização automática entre Windows e Ubuntu Linux** usando sua própria conta Google, **sem criar nem poluir nenhum arquivo dentro das suas pastas**.
 
@@ -21,7 +21,7 @@ O **HUB App** transforma pastas locais de cursos e pastas do **Google Drive** em
 
 ---
 
-## Principais Recursos (v2.0)
+## Principais Recursos (v2.2)
 
 ### ☁️ Google Drive + Sincronização Automática (Windows ↔ Ubuntu)
 - **Conta Google Única**: conecte sua conta Google (OAuth 2.0 Desktop) para acessar cursos direto do **Google Drive** (*Meu Drive* e *Compartilhados comigo*) em modo **somente leitura**.

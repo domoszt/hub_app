@@ -268,8 +268,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('MEUS CURSOS'), findsOneWidget);
 
+      await tester.tap(find.byTooltip('Opções do curso'));
+      await tester.pumpAndSettle();
       await tester.runAsync(() async {
-        await tester.tap(find.byTooltip('Remover atalho'));
+        await tester.tap(find.text('Remover atalho'));
         await Future.delayed(const Duration(milliseconds: 150));
       });
       await tester.pumpAndSettle();
@@ -283,6 +285,47 @@ void main() {
       await tester.pump();
 
       expect(find.text('Curso Removivel'), findsOneWidget);
+    });
+
+    testWidgets('janela mínima 900x600 renderiza SidebarHub com cursos e anotações sem overflow', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(900, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final sub1 = Directory('${courseDir.path}${Platform.pathSeparator}Mod 1')..createSync();
+      final sub2 = Directory('${sub1.path}${Platform.pathSeparator}Sub 1')..createSync();
+      final aula = File('${sub2.path}${Platform.pathSeparator}Aula 01.mp4')..writeAsStringSync('');
+
+      final cursos = <String, String>{
+        for (var i = 1; i <= 6; i++)
+          '${courseDir.path}${i == 1 ? '' : '_$i'}': 'Curso Exemplo $i',
+      };
+      File('${fakeDocs.path}${Platform.pathSeparator}hub_cursos.json').writeAsStringSync(
+        jsonEncode(cursos),
+      );
+      File('${fakeDocs.path}${Platform.pathSeparator}hub_anotacoes.json').writeAsStringSync(
+        jsonEncode({
+          ExploradorService.normalizarCaminho(aula.path): 'Anotação de revisão',
+        }),
+      );
+
+      await tester.runAsync(() async {
+        await tester.pumpWidget(const HubApp());
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Curso Exemplo 1'));
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('MEUS CURSOS'), findsOneWidget);
+      expect(find.text('EXPLORADOR'), findsOneWidget);
+      expect(find.text('ÚLTIMAS ANOTAÇÕES'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('Landing Page recorrente: abre na Home, retoma módulo, testa filtros/módulo e volta ao Início', (WidgetTester tester) async {

@@ -62,6 +62,8 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
   String? _ultimaAulaAberta;
   String? _ultimaAulaValida;
   double _velocidadeReproducao = 1.0;
+  int _velocidadeAtualizadaEmMs = 0;
+  bool _playerAberto = false;
   bool _inicializado = false;
 
   List<ItemExplorador> _conteudoDaPasta = [];
@@ -76,7 +78,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
   Map<String, int> _timestampsAnotacoes = {};
   Map<String, String> _meusCursos = {};
   Map<String, String> _vinculosDrive = {};
-  final Set<String> _cursosDriveRemovidosSessao = {};
+  Map<String, int> _cursosDriveRemovidos = {};
 
   StatusSync _statusSync = StatusSync.desconectado;
   DateTime? _ultimoSync;
@@ -112,6 +114,9 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
     _debounceSync?.cancel();
     _timerSyncPeriodico?.cancel();
     _buscaController.dispose();
+    if (widget.syncService == null) _syncService.dispose();
+    if (widget.googleDriveService == null) _googleDrive.dispose();
+    if (widget.googleAuthService == null) _googleAuth.dispose();
     super.dispose();
   }
 
@@ -160,6 +165,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
       _armazenamento.carregarEstado(),
       _armazenamento.carregarVinculos(),
       _armazenamento.carregarTimestampsAnotacoes(),
+      _armazenamento.carregarCursosDriveRemovidos(),
       _googleAuth.carregarSessao(),
     ]);
 
@@ -195,11 +201,13 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
       _progressoGlobal = resultados[2] as Map<String, ProgressoArquivo>;
       _vinculosDrive = resultados[4] as Map<String, String>;
       _timestampsAnotacoes = resultados[5] as Map<String, int>;
+      _cursosDriveRemovidos = resultados[6] as Map<String, int>;
       _ultimaPastaSalva = pastaValida;
       _ultimoCursoRaizSalvo = estado.ultimoCursoRaiz;
       _ultimaAulaAberta = estado.ultimaAulaAberta;
       _ultimaAulaValida = aulaValida;
       _velocidadeReproducao = estado.velocidadeReproducao;
+      _velocidadeAtualizadaEmMs = estado.velocidadeAtualizadaEmMs;
       _statusSync = _googleAuth.estaConectado
           ? StatusSync.sincronizado
           : StatusSync.desconectado;
@@ -265,7 +273,10 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
     // Reinicia o timer periódico para não colidir logo após uma edição local
     _iniciarSyncPeriodicoSeConectado();
     _debounceSync?.cancel();
-    _debounceSync = Timer(const Duration(milliseconds: 800), () {
+    final atraso = _playerAberto
+        ? const Duration(seconds: 10)
+        : const Duration(milliseconds: 800);
+    _debounceSync = Timer(atraso, () {
       if (mounted && _googleAuth.estaConectado) {
         _sincronizarComNuvem(silencioso: true);
       }
@@ -302,11 +313,12 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
         anotacoesLocais: _anotacoesGlobais,
         timestampsAnotacoesLocais: _timestampsAnotacoes,
         velocidadeLocal: _velocidadeReproducao,
-        cursosDriveRemovidos: _cursosDriveRemovidosSessao,
+        velocidadeLocalAtualizadaEmMs: _velocidadeAtualizadaEmMs,
+        cursosDriveRemovidos: _cursosDriveRemovidos,
         pastasDriveVinculadasLocalmente: _vinculosDrive.values.toSet(),
       );
 
-      if (!mounted) return;
+      if (!mounted || !_googleAuth.estaConectado) return;
 
       // Re-merge contra o estado AO VIVO em memória para nunca sobrescrever
       // cliques/edições que o usuário fez enquanto a requisição de rede estava em andamento!
@@ -335,15 +347,28 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
         }
       });
 
+      final tombstonesFinais = Map<String, int>.from(_cursosDriveRemovidos);
+      res.cursosDriveRemovidosMesclados.forEach((k, tsRem) {
+        final tsLoc = tombstonesFinais[k] ?? 0;
+        if (tsRem > tsLoc) {
+          tombstonesFinais[k] = tsRem;
+        }
+      });
+
       final cursosFinais = Map<String, String>.from(_meusCursos);
       final vinculadas = _vinculosDrive.values.toSet();
       for (final v in vinculadas) {
         cursosFinais.remove(v);
       }
+      for (final removido in tombstonesFinais.keys) {
+        if (!vinculadas.contains(removido)) {
+          cursosFinais.remove(removido);
+        }
+      }
       res.cursosMesclados.forEach((k, v) {
         if (ePastaDrive(k) &&
             !vinculadas.contains(k) &&
-            !_cursosDriveRemovidosSessao.contains(k)) {
+            !tombstonesFinais.containsKey(k)) {
           cursosFinais[k] = v;
         }
       });
@@ -351,6 +376,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
       final houveMudanca = !_mapasIguais(_meusCursos, cursosFinais) ||
           !_mapasIguais(_progressoGlobal, progressoFinal) ||
           !_mapasIguais(_anotacoesGlobais, anotacoesFinais) ||
+          !_mapasIguais(_cursosDriveRemovidos, tombstonesFinais) ||
           (_velocidadeReproducao - res.velocidadeReproducao).abs() > 0.001;
 
       if (houveMudanca) {
@@ -362,7 +388,9 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
         _progressoGlobal = progressoFinal;
         _anotacoesGlobais = anotacoesFinais;
         _timestampsAnotacoes = timestampsFinais;
+        _cursosDriveRemovidos = tombstonesFinais;
         _velocidadeReproducao = res.velocidadeReproducao;
+        _velocidadeAtualizadaEmMs = res.velocidadeAtualizadaEmMs;
         _ultimoSync = res.sincronizadoEm;
         _statusSync = StatusSync.sincronizado;
       });
@@ -373,6 +401,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
           _armazenamento.salvarProgresso(_progressoGlobal),
           _armazenamento.salvarAnotacoes(_anotacoesGlobais),
           _armazenamento.salvarTimestampsAnotacoes(_timestampsAnotacoes),
+          _armazenamento.salvarCursosDriveRemovidos(_cursosDriveRemovidos),
           _persistirEstadoAtual(),
         ]);
 
@@ -440,6 +469,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
         ultimoCursoRaiz: _caminhoRaiz ?? _ultimoCursoRaizSalvo,
         ultimaAulaAberta: _ultimaAulaAberta,
         velocidadeReproducao: _velocidadeReproducao,
+        velocidadeAtualizadaEmMs: _velocidadeAtualizadaEmMs,
       ),
     );
   }
@@ -624,11 +654,14 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
       );
       if (nomeEscolhido == null || !mounted) return;
 
-      _cursosDriveRemovidosSessao.remove(pastaDrive.chave);
+      final removeuTombstone = _cursosDriveRemovidos.remove(pastaDrive.chave) != null;
       setState(() {
         _meusCursos[pastaDrive.chave] = nomeEscolhido;
       });
       final salvou = await _armazenamento.salvarCursos(_meusCursos);
+      if (removeuTombstone) {
+        await _armazenamento.salvarCursosDriveRemovidos(_cursosDriveRemovidos);
+      }
       if (!salvou) {
         _mostrarAviso('Não foi possível salvar a lista de cursos.');
       }
@@ -685,13 +718,19 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
     );
     if (pastaDrive == null || !mounted) return;
 
+    // Garante pull da nuvem ANTES da migração para não sobrescrever progresso remoto mais recente
+    if (_googleAuth.estaConectado) {
+      await _sincronizarComNuvem(silencioso: true);
+      if (!mounted) return;
+    }
+
     final novosVinculos = Map<String, String>.from(_vinculosDrive)
       ..[localNorm] = pastaDrive.chave;
-    final agoraMs = DateTime.now().toUtc().millisecondsSinceEpoch;
 
-    // Migra progresso local deste curso para a chave canônica sync://
+    // Migra progresso local deste curso para a chave canônica sync:// sem forjar timestamp futuro
     int migradosProg = 0;
     final novoProgresso = Map<String, ProgressoArquivo>.from(_progressoGlobal);
+    final chavesLocaisProgMigradas = <String>[];
     _progressoGlobal.forEach((chave, reg) {
       final syncKey = ExploradorService.resolverChaveSyncLocal(
         chave,
@@ -699,27 +738,40 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
       );
       if (syncKey != null) {
         final existente = novoProgresso[syncKey];
-        if (existente == null || reg.atualizadoEmMs >= existente.atualizadoEmMs) {
-          novoProgresso[syncKey] =
-              reg.atualizadoEmMs > 0 ? reg : reg.comTimestamp(agoraMs);
-        }
+        novoProgresso[syncKey] = existente == null
+            ? reg
+            : SyncService.escolherProgressoMaisRecente(reg, existente);
+        chavesLocaisProgMigradas.add(chave);
         migradosProg++;
       }
     });
+    for (final k in chavesLocaisProgMigradas) {
+      novoProgresso.remove(k);
+    }
 
     // Migra anotações locais deste curso para a chave canônica sync://
     final novasAnotacoes = Map<String, String>.from(_anotacoesGlobais);
     final novosTimestamps = Map<String, int>.from(_timestampsAnotacoes);
+    final chavesLocaisNotaMigradas = <String>[];
     _anotacoesGlobais.forEach((chave, texto) {
       final syncKey = ExploradorService.resolverChaveSyncLocal(
         chave,
         {localNorm: pastaDrive.chave},
       );
-      if (syncKey != null && !novasAnotacoes.containsKey(syncKey)) {
-        novasAnotacoes[syncKey] = texto;
-        novosTimestamps[syncKey] = _timestampsAnotacoes[chave] ?? agoraMs;
+      if (syncKey != null) {
+        final tsLoc = _timestampsAnotacoes[chave] ?? 0;
+        final tsSync = novosTimestamps[syncKey] ?? 0;
+        if (!novasAnotacoes.containsKey(syncKey) || tsLoc >= tsSync) {
+          novasAnotacoes[syncKey] = texto;
+          novosTimestamps[syncKey] = tsLoc;
+        }
+        chavesLocaisNotaMigradas.add(chave);
       }
     });
+    for (final k in chavesLocaisNotaMigradas) {
+      novasAnotacoes.remove(k);
+      novosTimestamps.remove(k);
+    }
 
     _explorador.invalidarCacheEstatisticas();
     _googleDrive.invalidarCacheEstatisticas();
@@ -752,6 +804,25 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
     );
   }
 
+  /// Remove o vínculo Local ↔ Google Drive de um curso local (mantendo o progresso já salvo).
+  Future<void> _desvincularCursoDoDrive(String caminhoLocal) async {
+    final localNorm = ExploradorService.normalizarCaminho(caminhoLocal);
+    if (!_vinculosDrive.containsKey(localNorm)) return;
+    final nomeCurso = _meusCursos[localNorm] ?? ExploradorService.nomeDoCaminho(localNorm);
+
+    _explorador.invalidarCacheEstatisticas();
+    _googleDrive.invalidarCacheEstatisticas();
+    setState(() {
+      _vinculosDrive.remove(localNorm);
+    });
+    await _armazenamento.salvarVinculos(_vinculosDrive);
+    if (_caminhoPastaAtual != null) {
+      await _carregarPasta(_caminhoPastaAtual!, salvarEstado: false);
+    }
+    await _atualizarEstatisticasDosCursos();
+    _mostrarAviso('Vínculo com Google Drive removido de "$nomeCurso".');
+  }
+
   /// Reaponta um curso movido para uma nova pasta no disco, migrando
   /// automaticamente cursos, progresso, anotações e estado de retomada.
   Future<void> _reapontarPastaCurso(String caminhoAntigo) async {
@@ -767,6 +838,18 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
     final novaNorm = ExploradorService.normalizarCaminho(novoEscolhido);
     if (novaNorm == antigaNorm) return;
 
+    // Bloqueia colisão com outro curso existente ou relação pai/filho ambígua
+    for (final existente in _meusCursos.keys) {
+      if (existente == antigaNorm || ePastaDrive(existente)) continue;
+      if (ExploradorService.estaDentroDaRaiz(novaNorm, existente) ||
+          ExploradorService.estaDentroDaRaiz(existente, novaNorm)) {
+        _mostrarAviso(
+          'A pasta escolhida conflita com o curso "${_meusCursos[existente]}". Escolha outra pasta.',
+        );
+        return;
+      }
+    }
+
     // 1) Remapeia cursos mantendo a ordem original
     final novosCursos = <String, String>{};
     _meusCursos.forEach((k, v) {
@@ -775,6 +858,12 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
       } else {
         novosCursos[k] = v;
       }
+    });
+
+    // 1b) Remapeia vínculos Drive se este curso estiver vinculado
+    final novosVinculos = <String, String>{};
+    _vinculosDrive.forEach((k, v) {
+      novosVinculos[k == antigaNorm ? novaNorm : k] = v;
     });
 
     // 2) Remapeia progresso interno
@@ -794,7 +883,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
       }
     });
 
-    // 3) Remapeia anotações globais
+    // 3) Remapeia anotações globais e seus timestamps
     int anotacoesMigradas = 0;
     final novasAnotacoes = <String, String>{};
     _anotacoesGlobais.forEach((k, v) {
@@ -809,6 +898,15 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
       } else {
         novasAnotacoes[k] = v;
       }
+    });
+    final novosTimestamps = <String, int>{};
+    _timestampsAnotacoes.forEach((k, v) {
+      final remapeado = ExploradorService.remapearCaminho(
+        k,
+        raizAntiga: antigaNorm,
+        raizNova: novaNorm,
+      );
+      novosTimestamps[remapeado ?? k] = v;
     });
 
     // 4) Remapeia referências de navegação/estado
@@ -825,9 +923,12 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
     _explorador.invalidarCacheEstatisticas();
     setState(() {
       _meusCursos = novosCursos;
+      _vinculosDrive = novosVinculos;
       _progressoGlobal = novoProgresso;
       _anotacoesGlobais = novasAnotacoes;
+      _timestampsAnotacoes = novosTimestamps;
       _caminhoRaiz = remapOpcional(_caminhoRaiz);
+      _caminhoPastaAtual = remapOpcional(_caminhoPastaAtual);
       _ultimaPastaSalva = remapOpcional(_ultimaPastaSalva);
       _ultimoCursoRaizSalvo = remapOpcional(_ultimoCursoRaizSalvo);
       _ultimaAulaAberta = remapOpcional(_ultimaAulaAberta);
@@ -836,8 +937,10 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
 
     await Future.wait([
       _armazenamento.salvarCursos(_meusCursos),
+      _armazenamento.salvarVinculos(_vinculosDrive),
       _armazenamento.salvarProgresso(_progressoGlobal),
       _armazenamento.salvarAnotacoes(_anotacoesGlobais),
+      _armazenamento.salvarTimestampsAnotacoes(_timestampsAnotacoes),
       _persistirEstadoAtual(),
     ]);
 
@@ -853,20 +956,29 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
     final nomeRemovido = _meusCursos[caminho];
     if (nomeRemovido == null) return;
 
+    final vinculoAnterior = _vinculosDrive[caminho];
+    final agoraMs = DateTime.now().toUtc().millisecondsSinceEpoch;
     if (ePastaDrive(caminho)) {
-      _cursosDriveRemovidosSessao.add(caminho);
+      _cursosDriveRemovidos[caminho] = agoraMs;
     }
 
     setState(() {
       _meusCursos.remove(caminho);
       _estatisticasCursos.remove(caminho);
+      if (vinculoAnterior != null) {
+        _vinculosDrive.remove(caminho);
+      }
     });
     final salvou = await _armazenamento.salvarCursos(_meusCursos);
     if (!salvou) {
       _mostrarAviso('Não foi possível salvar a lista de cursos.');
       return;
     }
+    if (vinculoAnterior != null) {
+      await _armazenamento.salvarVinculos(_vinculosDrive);
+    }
     if (ePastaDrive(caminho)) {
+      await _armazenamento.salvarCursosDriveRemovidos(_cursosDriveRemovidos);
       _sincronizarComNuvem(silencioso: true);
     }
 
@@ -876,11 +988,20 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
         label: 'Desfazer',
         onPressed: () async {
           if (!mounted) return;
-          _cursosDriveRemovidosSessao.remove(caminho);
+          final removeuTomb = _cursosDriveRemovidos.remove(caminho) != null;
           setState(() {
             _meusCursos[caminho] = nomeRemovido;
+            if (vinculoAnterior != null) {
+              _vinculosDrive[caminho] = vinculoAnterior;
+            }
           });
           await _armazenamento.salvarCursos(_meusCursos);
+          if (vinculoAnterior != null) {
+            await _armazenamento.salvarVinculos(_vinculosDrive);
+          }
+          if (removeuTomb) {
+            await _armazenamento.salvarCursosDriveRemovidos(_cursosDriveRemovidos);
+          }
           await _atualizarEstatisticasDosCursos();
           if (ePastaDrive(caminho)) {
             _agendarSyncNuvem();
@@ -1352,12 +1473,17 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
           if (!mounted) return;
           _explorador.invalidarCacheEstatisticas();
           _googleDrive.invalidarCacheEstatisticas();
+          final undoMs = DateTime.now().toUtc().millisecondsSinceEpoch;
           setState(() {
             snapshotAnterior.forEach((arq, anterior) {
               if (anterior == null) {
-                _progressoGlobal.remove(arq);
+                if (eChaveVirtual(arq)) {
+                  _progressoGlobal[arq] = ProgressoArquivo.zerado.comTimestamp(undoMs);
+                } else {
+                  _progressoGlobal.remove(arq);
+                }
               } else {
-                _progressoGlobal[arq] = anterior;
+                _progressoGlobal[arq] = anterior.comTimestamp(undoMs);
               }
             });
           });
@@ -1402,15 +1528,19 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
       PlataformaService.abrirUrl(url).catchError((e) {
         debugPrint('Erro ao abrir arquivo do Drive no navegador: $e');
         _mostrarAviso('Não foi possível abrir o arquivo no navegador.');
-        return null;
+        return false;
       });
       return;
     }
 
     PlataformaService.abrirArquivoLocal(caminhoNorm).catchError((e) {
       debugPrint('Erro ao abrir arquivo: $e');
-      _mostrarAviso('Não foi possível abrir o arquivo.');
-      return null;
+      _mostrarAviso(
+        e is StateError
+            ? e.message
+            : 'Não foi possível abrir o arquivo selecionado.',
+      );
+      return false;
     });
   }
 
@@ -1431,35 +1561,48 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
     });
     _persistirEstadoAtual();
 
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => PlayerVideoScreen(
-          playlistCaminhos: playlist,
-          indiceInicial: indice < 0 ? 0 : indice,
-          progressoInicial: _progressoGlobal,
-          temAnotacao: (c) => _anotacoesGlobais.containsKey(c),
-          velocidadeInicial: _velocidadeReproducao,
-          onProgressoAtualizado: _atualizarProgresso,
-          onVelocidadeAlterada: (vel) {
-            setState(() => _velocidadeReproducao = vel);
-            _persistirEstadoAtual();
-            _agendarSyncNuvem();
-          },
-          onAbrirAnotacao: _abrirPainelAnotacao,
-          onAbrirExterno: _abrirArquivoNoSistema,
-          googleDriveService: _googleDrive,
-          resolverNomeArquivo: _resolverNomeChave,
-          resolverChaveProgresso: _resolverChaveProgressoPorCaminho,
-          onAulaTrocada: (novoCaminho) {
-            setState(() {
-              _ultimaAulaAberta = novoCaminho;
-              _ultimaAulaValida = novoCaminho;
-            });
-            _persistirEstadoAtual();
-          },
+    _playerAberto = true;
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlayerVideoScreen(
+            playlistCaminhos: playlist,
+            indiceInicial: indice < 0 ? 0 : indice,
+            progressoInicial: _progressoGlobal,
+            temAnotacao: (c) =>
+                _anotacoesGlobais.containsKey(_resolverChaveProgressoPorCaminho(c)) ||
+                _anotacoesGlobais.containsKey(c),
+            velocidadeInicial: _velocidadeReproducao,
+            onProgressoAtualizado: _atualizarProgresso,
+            onVelocidadeAlterada: (vel) {
+              setState(() {
+                _velocidadeReproducao = vel;
+                _velocidadeAtualizadaEmMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+              });
+              _persistirEstadoAtual();
+              _agendarSyncNuvem();
+            },
+            onAbrirAnotacao: _abrirPainelAnotacao,
+            onAbrirExterno: _abrirArquivoNoSistema,
+            googleDriveService: _googleDrive,
+            resolverNomeArquivo: _resolverNomeChave,
+            resolverChaveProgresso: _resolverChaveProgressoPorCaminho,
+            onAulaTrocada: (novoCaminho) {
+              setState(() {
+                _ultimaAulaAberta = novoCaminho;
+                _ultimaAulaValida = novoCaminho;
+              });
+              _persistirEstadoAtual();
+            },
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _playerAberto = false;
+      if (mounted && _googleAuth.estaConectado) {
+        _agendarSyncNuvem();
+      }
+    }
   }
 
   void _abrirAulaPadrao(String caminhoNorm, {String? nomeArquivo}) {
@@ -1737,6 +1880,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
                             driveConectado: _googleAuth.estaConectado,
                             emailDrive: _googleAuth.sessaoAtual.emailUsuario,
                             statusSync: _statusSync,
+                            abrindoCurso: _carregandoPasta,
                             onGerenciarGoogleDrive: _gerenciarGoogleDrive,
                             resolverNomeAnotacao: _resolverNomeChave,
                             onRetomarAula: _retomarUltimaAula,
@@ -1760,6 +1904,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
                                 onRemoverCurso: _removerCurso,
                                 onReapontarCurso: _reapontarPastaCurso,
                                 onVincularCursoDrive: _vincularCursoAoDrive,
+                                onDesvincularCursoDrive: _desvincularCursoDoDrive,
                                 onSelecionarPasta: _carregarPasta,
                                 onAbrirAnotacao: _abrirPainelAnotacao,
                                 resolverNomeAnotacao: _resolverNomeChave,
@@ -2081,6 +2226,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
                                                           isPasta: isPasta,
                                                           eVideo: ExploradorService.eVideo(nomeArquivoCompleto),
                                                           eTexto: ExploradorService.eTexto(nomeArquivoCompleto),
+                                                          eDoDrive: item.eDoDrive,
                                                           progresso: progressoReal,
                                                           concluido: concluidoReal,
                                                           temAnotacao:
