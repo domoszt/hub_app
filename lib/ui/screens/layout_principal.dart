@@ -45,7 +45,8 @@ class LayoutPrincipal extends StatefulWidget {
   State<LayoutPrincipal> createState() => _LayoutPrincipalState();
 }
 
-class _LayoutPrincipalState extends State<LayoutPrincipal> {
+class _LayoutPrincipalState extends State<LayoutPrincipal>
+    with WidgetsBindingObserver {
   late final ArmazenamentoService _armazenamento;
   late final ExploradorService _explorador;
   late final GoogleAuthService _googleAuth;
@@ -80,6 +81,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   StatusSync _statusSync = StatusSync.desconectado;
   DateTime? _ultimoSync;
   Timer? _debounceSync;
+  Timer? _timerSyncPeriodico;
   bool _sincronizandoAgora = false;
 
   CriterioOrdenacao _criterioAtual = CriterioOrdenacao.nome;
@@ -93,6 +95,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _armazenamento = widget.armazenamentoService ?? ArmazenamentoService();
     _explorador = widget.exploradorService ?? ExploradorService();
     _googleAuth = widget.googleAuthService ?? GoogleAuthService();
@@ -104,9 +107,30 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _debounceSync?.cancel();
+    _timerSyncPeriodico?.cancel();
     _buscaController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        mounted &&
+        _googleAuth.estaConectado) {
+      _sincronizarComNuvem(silencioso: true);
+    }
+  }
+
+  void _iniciarSyncPeriodicoSeConectado() {
+    _timerSyncPeriodico?.cancel();
+    if (!_googleAuth.estaConectado) return;
+    _timerSyncPeriodico = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && _googleAuth.estaConectado && !_sincronizandoAgora) {
+        _sincronizarComNuvem(silencioso: true);
+      }
+    });
   }
 
   Future<bool> _diretorioLocalExisteSeguro(String caminho) async {
@@ -192,6 +216,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       _aquecerNomeDrive(pastaValida);
     }
     if (_googleAuth.estaConectado) {
+      _iniciarSyncPeriodicoSeConectado();
       _sincronizarComNuvem(silencioso: true);
     }
   }
@@ -237,17 +262,27 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   void _agendarSyncNuvem() {
     if (!_googleAuth.estaConectado) return;
     _debounceSync?.cancel();
-    _debounceSync = Timer(const Duration(seconds: 2), () {
+    _debounceSync = Timer(const Duration(milliseconds: 800), () {
       if (mounted && _googleAuth.estaConectado) {
         _sincronizarComNuvem(silencioso: true);
       }
     });
   }
 
+  bool _mapasIguais<K, V>(Map<K, V> a, Map<K, V> b) {
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (!b.containsKey(entry.key) || b[entry.key] != entry.value) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> _sincronizarComNuvem({bool silencioso = false}) async {
     if (!_googleAuth.estaConectado || _sincronizandoAgora) return;
     _sincronizandoAgora = true;
-    if (mounted) {
+    if (mounted && !silencioso) {
       setState(() => _statusSync = StatusSync.sincronizando);
     }
 
@@ -263,8 +298,15 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       );
 
       if (!mounted) return;
-      _explorador.invalidarCacheEstatisticas();
-      _googleDrive.invalidarCacheEstatisticas();
+      final houveMudanca = !_mapasIguais(_meusCursos, res.cursosMesclados) ||
+          !_mapasIguais(_progressoGlobal, res.progressoMesclado) ||
+          !_mapasIguais(_anotacoesGlobais, res.anotacoesMescladas) ||
+          (_velocidadeReproducao - res.velocidadeReproducao).abs() > 0.001;
+
+      if (houveMudanca) {
+        _explorador.invalidarCacheEstatisticas();
+        _googleDrive.invalidarCacheEstatisticas();
+      }
       setState(() {
         _meusCursos = res.cursosMesclados;
         _progressoGlobal = res.progressoMesclado;
@@ -275,21 +317,23 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
         _statusSync = StatusSync.sincronizado;
       });
 
-      await Future.wait([
-        _armazenamento.salvarCursos(_meusCursos),
-        _armazenamento.salvarProgresso(_progressoGlobal),
-        _armazenamento.salvarAnotacoes(_anotacoesGlobais),
-        _armazenamento.salvarTimestampsAnotacoes(_timestampsAnotacoes),
-        _persistirEstadoAtual(),
-      ]);
+      if (houveMudanca) {
+        await Future.wait([
+          _armazenamento.salvarCursos(_meusCursos),
+          _armazenamento.salvarProgresso(_progressoGlobal),
+          _armazenamento.salvarAnotacoes(_anotacoesGlobais),
+          _armazenamento.salvarTimestampsAnotacoes(_timestampsAnotacoes),
+          _persistirEstadoAtual(),
+        ]);
 
-      await _atualizarEstatisticasDosCursos();
-      final pastaAtual = _caminhoPastaAtual;
-      if (pastaAtual != null) {
-        final versao = ++_versaoCarregamento;
-        await _recalcularEstatisticas(pastaAtual, versao);
-      } else if (_ultimaPastaSalva != null) {
-        await _atualizarEstatisticasUltimaPasta(_ultimaPastaSalva!);
+        await _atualizarEstatisticasDosCursos();
+        final pastaAtual = _caminhoPastaAtual;
+        if (pastaAtual != null) {
+          final versao = ++_versaoCarregamento;
+          await _recalcularEstatisticas(pastaAtual, versao);
+        } else if (_ultimaPastaSalva != null) {
+          await _atualizarEstatisticasUltimaPasta(_ultimaPastaSalva!);
+        }
       }
 
       if (!silencioso && mounted) {
@@ -454,6 +498,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     );
     if (!mounted) return;
     if (!_googleAuth.estaConectado) {
+      _timerSyncPeriodico?.cancel();
       _googleDrive.limparTodosOsCaches();
       _syncService.limparCache();
       setState(() {
@@ -461,6 +506,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
         _ultimoSync = null;
       });
     } else if (!estavaConectado) {
+      _iniciarSyncPeriodicoSeConectado();
       await _sincronizarComNuvem(silencioso: false);
     }
     await _atualizarEstatisticasDosCursos();
@@ -767,7 +813,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       return;
     }
     if (ePastaDrive(caminho)) {
-      _agendarSyncNuvem();
+      _sincronizarComNuvem(silencioso: true);
     }
 
     _mostrarAviso(
@@ -1711,6 +1757,38 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
                                                           overflow: TextOverflow.ellipsis,
                                                         ),
                                                       ),
+                                                      if (_googleAuth.estaConectado) ...[
+                                                        Tooltip(
+                                                          message: _statusSync == StatusSync.sincronizando
+                                                              ? 'Sincronizando...'
+                                                              : 'Sincronizar progresso agora',
+                                                          child: IconButton(
+                                                            icon: _statusSync == StatusSync.sincronizando
+                                                                ? const SizedBox(
+                                                                    width: 15,
+                                                                    height: 15,
+                                                                    child: CircularProgressIndicator(
+                                                                      strokeWidth: 2,
+                                                                      color: Colors.blueAccent,
+                                                                    ),
+                                                                  )
+                                                                : Icon(
+                                                                    Icons.sync_rounded,
+                                                                    color: _statusSync == StatusSync.erro
+                                                                        ? Colors.amber
+                                                                        : Colors.white70,
+                                                                    size: 18,
+                                                                  ),
+                                                            style: IconButton.styleFrom(
+                                                              backgroundColor: Colors.white.withValues(alpha: 0.06),
+                                                            ),
+                                                            onPressed: _statusSync == StatusSync.sincronizando
+                                                                ? null
+                                                                : () => _sincronizarComNuvem(silencioso: false),
+                                                          ),
+                                                        ),
+                                                        const SizedBox(width: 8),
+                                                      ],
                                                       SizedBox(
                                                         width: 220,
                                                         height: 36,
