@@ -102,7 +102,7 @@ class SyncService {
           if (loc == null) {
             progressoMesclado[k] = rem;
           } else {
-            progressoMesclado[k] = _escolherProgressoMaisRecente(loc, rem);
+            progressoMesclado[k] = escolherProgressoMaisRecente(loc, rem);
           }
         }
       });
@@ -189,7 +189,7 @@ class SyncService {
     );
   }
 
-  static ProgressoArquivo _escolherProgressoMaisRecente(
+  static ProgressoArquivo escolherProgressoMaisRecente(
     ProgressoArquivo local,
     ProgressoArquivo remoto,
   ) {

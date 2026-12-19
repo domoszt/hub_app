@@ -83,6 +83,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
   Timer? _debounceSync;
   Timer? _timerSyncPeriodico;
   bool _sincronizandoAgora = false;
+  bool _syncPendente = false;
 
   CriterioOrdenacao _criterioAtual = CriterioOrdenacao.nome;
   bool _ordemCrescente = true;
@@ -261,6 +262,8 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
 
   void _agendarSyncNuvem() {
     if (!_googleAuth.estaConectado) return;
+    // Reinicia o timer periódico para não colidir logo após uma edição local
+    _iniciarSyncPeriodicoSeConectado();
     _debounceSync?.cancel();
     _debounceSync = Timer(const Duration(milliseconds: 800), () {
       if (mounted && _googleAuth.estaConectado) {
@@ -280,8 +283,14 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
   }
 
   Future<void> _sincronizarComNuvem({bool silencioso = false}) async {
-    if (!_googleAuth.estaConectado || _sincronizandoAgora) return;
+    if (!_googleAuth.estaConectado) return;
+    if (_sincronizandoAgora) {
+      // Nunca descarta uma alteração local feita durante um sync em andamento
+      _syncPendente = true;
+      return;
+    }
     _sincronizandoAgora = true;
+    _syncPendente = false;
     if (mounted && !silencioso) {
       setState(() => _statusSync = StatusSync.sincronizando);
     }
@@ -298,9 +307,50 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
       );
 
       if (!mounted) return;
-      final houveMudanca = !_mapasIguais(_meusCursos, res.cursosMesclados) ||
-          !_mapasIguais(_progressoGlobal, res.progressoMesclado) ||
-          !_mapasIguais(_anotacoesGlobais, res.anotacoesMescladas) ||
+
+      // Re-merge contra o estado AO VIVO em memória para nunca sobrescrever
+      // cliques/edições que o usuário fez enquanto a requisição de rede estava em andamento!
+      final progressoFinal = Map<String, ProgressoArquivo>.from(_progressoGlobal);
+      res.progressoMesclado.forEach((k, rem) {
+        final vivo = progressoFinal[k];
+        if (vivo == null) {
+          progressoFinal[k] = rem;
+        } else {
+          progressoFinal[k] = SyncService.escolherProgressoMaisRecente(vivo, rem);
+        }
+      });
+
+      final anotacoesFinais = Map<String, String>.from(_anotacoesGlobais);
+      final timestampsFinais = Map<String, int>.from(_timestampsAnotacoes);
+      res.timestampsAnotacoes.forEach((k, tsRem) {
+        final tsVivo = timestampsFinais[k] ?? 0;
+        if (tsRem > tsVivo) {
+          final textoRem = res.anotacoesMescladas[k];
+          if (textoRem == null || textoRem.trim().isEmpty) {
+            anotacoesFinais.remove(k);
+          } else {
+            anotacoesFinais[k] = textoRem;
+          }
+          timestampsFinais[k] = tsRem;
+        }
+      });
+
+      final cursosFinais = Map<String, String>.from(_meusCursos);
+      final vinculadas = _vinculosDrive.values.toSet();
+      for (final v in vinculadas) {
+        cursosFinais.remove(v);
+      }
+      res.cursosMesclados.forEach((k, v) {
+        if (ePastaDrive(k) &&
+            !vinculadas.contains(k) &&
+            !_cursosDriveRemovidosSessao.contains(k)) {
+          cursosFinais[k] = v;
+        }
+      });
+
+      final houveMudanca = !_mapasIguais(_meusCursos, cursosFinais) ||
+          !_mapasIguais(_progressoGlobal, progressoFinal) ||
+          !_mapasIguais(_anotacoesGlobais, anotacoesFinais) ||
           (_velocidadeReproducao - res.velocidadeReproducao).abs() > 0.001;
 
       if (houveMudanca) {
@@ -308,10 +358,10 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
         _googleDrive.invalidarCacheEstatisticas();
       }
       setState(() {
-        _meusCursos = res.cursosMesclados;
-        _progressoGlobal = res.progressoMesclado;
-        _anotacoesGlobais = res.anotacoesMescladas;
-        _timestampsAnotacoes = res.timestampsAnotacoes;
+        _meusCursos = cursosFinais;
+        _progressoGlobal = progressoFinal;
+        _anotacoesGlobais = anotacoesFinais;
+        _timestampsAnotacoes = timestampsFinais;
         _velocidadeReproducao = res.velocidadeReproducao;
         _ultimoSync = res.sincronizadoEm;
         _statusSync = StatusSync.sincronizado;
@@ -349,6 +399,10 @@ class _LayoutPrincipalState extends State<LayoutPrincipal>
       }
     } finally {
       _sincronizandoAgora = false;
+      if (_syncPendente && mounted && _googleAuth.estaConectado) {
+        _syncPendente = false;
+        Future.microtask(() => _sincronizarComNuvem(silencioso: true));
+      }
     }
   }
 
