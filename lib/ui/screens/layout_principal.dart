@@ -259,6 +259,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
         timestampsAnotacoesLocais: _timestampsAnotacoes,
         velocidadeLocal: _velocidadeReproducao,
         cursosDriveRemovidos: _cursosDriveRemovidosSessao,
+        pastasDriveVinculadasLocalmente: _vinculosDrive.values.toSet(),
       );
 
       if (!mounted) return;
@@ -624,12 +625,16 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     _googleDrive.invalidarCacheEstatisticas();
     setState(() {
       _vinculosDrive = novosVinculos;
+      // Remove eventual atalho duplicado do Drive neste PC (o vínculo local já o representa aqui)
+      _meusCursos.remove(pastaDrive.chave);
+      _estatisticasCursos.remove(pastaDrive.chave);
       _progressoGlobal = novoProgresso;
       _anotacoesGlobais = novasAnotacoes;
       _timestampsAnotacoes = novosTimestamps;
     });
 
     await Future.wait([
+      _armazenamento.salvarCursos(_meusCursos),
       _armazenamento.salvarVinculos(_vinculosDrive),
       _armazenamento.salvarProgresso(_progressoGlobal),
       _armazenamento.salvarAnotacoes(_anotacoesGlobais),

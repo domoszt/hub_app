@@ -59,6 +59,7 @@ class SyncService {
     required Map<String, int> timestampsAnotacoesLocais,
     required double velocidadeLocal,
     Set<String> cursosDriveRemovidos = const {},
+    Set<String> pastasDriveVinculadasLocalmente = const {},
   }) async {
     final token = await authService.obterAccessTokenValido();
 
@@ -69,13 +70,21 @@ class SyncService {
       remoto = await _baixarJsonSync(token, fileId);
     }
 
-    // 2) Mescla cursos do Drive (mantém todos os cursos locais intactos)
+    // 2) Mescla cursos do Drive:
+    // - Não duplica no PC atual cursos do Drive que já estão vinculados a uma pasta local aqui
+    // - Preserva esses cursos no payload da nuvem para que o outro dispositivo (ex.: Ubuntu) continue vendo-os
     final cursosMesclados = Map<String, String>.from(cursosLocais);
+    for (final chaveDriveVinculada in pastasDriveVinculadasLocalmente) {
+      cursosMesclados.remove(chaveDriveVinculada);
+    }
+    final cursosDriveParaPreservarNaNuvem = <String, String>{};
     final cursosRemotosRaw = remoto?['cursosDrive'];
     if (cursosRemotosRaw is Map) {
       cursosRemotosRaw.forEach((k, v) {
         if (k is String && v is String && ePastaDrive(k)) {
-          if (!cursosMesclados.containsKey(k) && !cursosDriveRemovidos.contains(k)) {
+          if (pastasDriveVinculadasLocalmente.contains(k)) {
+            cursosDriveParaPreservarNaNuvem[k] = v;
+          } else if (!cursosMesclados.containsKey(k) && !cursosDriveRemovidos.contains(k)) {
             cursosMesclados[k] = v;
           }
         }
@@ -129,7 +138,9 @@ class SyncService {
     }
 
     // 6) Monta payload enxuto apenas com dados na nuvem (`gdrive://` e `sync://`)
-    final cursosDriveParaEnviar = <String, String>{};
+    final cursosDriveParaEnviar = <String, String>{
+      ...cursosDriveParaPreservarNaNuvem,
+    };
     cursosMesclados.forEach((k, v) {
       if (ePastaDrive(k)) cursosDriveParaEnviar[k] = v;
     });

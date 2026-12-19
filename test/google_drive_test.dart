@@ -345,5 +345,78 @@ void main() {
       expect((enviado['cursosDrive'] as Map).containsKey(r'D:\Local'), isFalse);
       expect((enviado['cursosDrive'] as Map).containsKey('gdrive://folder/curso_ubuntu'), isTrue);
     });
+
+    test('SyncService não duplica curso do Drive quando já existe pasta local vinculada no PC', () async {
+      String? payloadEnviado;
+      final mockHttp = MockClient((req) async {
+        if (req.method == 'GET' && req.url.queryParameters['spaces'] == 'appDataFolder') {
+          return http.Response(
+            jsonEncode({
+              'files': [
+                {'id': 'sync_vinc_1', 'name': 'hub_app_sync_v2.json'},
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.method == 'GET' && req.url.path.endsWith('/sync_vinc_1')) {
+          return http.Response(
+            jsonEncode({
+              'versao': 2,
+              'cursosDrive': {
+                'gdrive://folder/espcex_id': 'EsPCEx',
+                'gdrive://folder/tjce_id': 'TJCE',
+              },
+              'progresso': {},
+              'anotacoes': {},
+              'velocidadeReproducao': 1.0,
+            }),
+            200,
+          );
+        }
+        if (req.method == 'PATCH' && req.url.path.endsWith('/sync_vinc_1')) {
+          payloadEnviado = req.body;
+          return http.Response(jsonEncode({'id': 'sync_vinc_1'}), 200);
+        }
+        return http.Response('Not Found', 404);
+      });
+
+      final auth = GoogleAuthService(
+        httpClient: mockHttp,
+        obterDiretorioBase: () async => tempDocs,
+      );
+      await auth.carregarSessao();
+      final sync = SyncService(authService: auth, httpClient: mockHttp);
+
+      // No Windows, o usuário já tem as 2 pastas locais vinculadas a espcex_id e tjce_id
+      final res = await sync.sincronizar(
+        cursosLocais: {
+          r'D:\EsPCEx': 'EsPCEx',
+          r'D:\TJCE': 'TJCE',
+          'gdrive://folder/espcex_id': 'EsPCEx', // duplicata antiga deve ser limpa
+        },
+        progressoLocal: const {},
+        anotacoesLocais: const {},
+        timestampsAnotacoesLocais: const {},
+        velocidadeLocal: 1.0,
+        pastasDriveVinculadasLocalmente: const {
+          'gdrive://folder/espcex_id',
+          'gdrive://folder/tjce_id',
+        },
+      );
+
+      // No Windows ficam apenas os 2 cursos locais (zero duplicação!)
+      expect(res.cursosMesclados.length, 2);
+      expect(res.cursosMesclados.containsKey(r'D:\EsPCEx'), isTrue);
+      expect(res.cursosMesclados.containsKey(r'D:\TJCE'), isTrue);
+      expect(res.cursosMesclados.containsKey('gdrive://folder/espcex_id'), isFalse);
+      expect(res.cursosMesclados.containsKey('gdrive://folder/tjce_id'), isFalse);
+
+      // Na nuvem, os 2 cursos do Drive continuam preservados para o Ubuntu!
+      final enviado = jsonDecode(payloadEnviado!) as Map<String, dynamic>;
+      final cursosNuvem = enviado['cursosDrive'] as Map<String, dynamic>;
+      expect(cursosNuvem['gdrive://folder/espcex_id'], 'EsPCEx');
+      expect(cursosNuvem['gdrive://folder/tjce_id'], 'TJCE');
+    });
   });
 }
