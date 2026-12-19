@@ -4,12 +4,14 @@ class ProgressoArquivo {
   final bool concluido;
   final int posicaoSegundos;
   final int duracaoSegundos;
+  final int atualizadoEmMs;
 
   const ProgressoArquivo({
     required this.progresso,
     required this.concluido,
     this.posicaoSegundos = 0,
     this.duracaoSegundos = 0,
+    this.atualizadoEmMs = 0,
   });
 
   static const ProgressoArquivo zerado = ProgressoArquivo(
@@ -17,7 +19,16 @@ class ProgressoArquivo {
     concluido: false,
     posicaoSegundos: 0,
     duracaoSegundos: 0,
+    atualizadoEmMs: 0,
   );
+
+  ProgressoArquivo comTimestamp([int? ms]) => ProgressoArquivo(
+        progresso: progresso,
+        concluido: concluido,
+        posicaoSegundos: posicaoSegundos,
+        duracaoSegundos: duracaoSegundos,
+        atualizadoEmMs: ms ?? DateTime.now().toUtc().millisecondsSinceEpoch,
+      );
 
   /// Calcula o progresso a partir da posição e duração do player.
   /// Ao atingir `>= 90%` (`limiarConclusao`), marca automaticamente como concluído (`100%`).
@@ -70,6 +81,7 @@ class ProgressoArquivo {
       concluido: concluido,
       posicaoSegundos: parseIntSeguro(raw['posicaoSegundos']),
       duracaoSegundos: parseIntSeguro(raw['duracaoSegundos']),
+      atualizadoEmMs: parseIntSeguro(raw['atualizadoEmMs']),
     );
   }
 
@@ -78,6 +90,7 @@ class ProgressoArquivo {
         'concluido': concluido,
         if (posicaoSegundos > 0) 'posicaoSegundos': posicaoSegundos,
         if (duracaoSegundos > 0) 'duracaoSegundos': duracaoSegundos,
+        if (atualizadoEmMs > 0) 'atualizadoEmMs': atualizadoEmMs,
       };
 
   @override

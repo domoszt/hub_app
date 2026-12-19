@@ -43,3 +43,6 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Credenciais locais de build do Google Drive (nunca commitar)
+gdrive_config.json

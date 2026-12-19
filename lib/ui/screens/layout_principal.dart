@@ -1,15 +1,22 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../../models/item_explorador.dart';
 import '../../models/preferencias_listagem.dart';
 import '../../models/progresso_arquivo.dart';
 import '../../services/armazenamento_service.dart';
 import '../../services/explorador_service.dart';
+import '../../services/google_auth_service.dart';
+import '../../services/google_drive_service.dart';
+import '../../services/plataforma_service.dart';
+import '../../services/sync_service.dart';
 import '../widgets/barra_janela_hub.dart';
 import '../widgets/card_progresso_pasta.dart';
+import '../widgets/dialogo_google_drive.dart';
 import '../widgets/dialogos_hub.dart';
 import '../widgets/item_arquivo.dart';
 import '../widgets/sidebar_hub.dart';
@@ -19,12 +26,18 @@ import 'player_video_screen.dart';
 class LayoutPrincipal extends StatefulWidget {
   final ArmazenamentoService? armazenamentoService;
   final ExploradorService? exploradorService;
+  final GoogleAuthService? googleAuthService;
+  final GoogleDriveService? googleDriveService;
+  final SyncService? syncService;
   final Future<String?> Function({String? confirmButtonText})? selecionarPasta;
 
   const LayoutPrincipal({
     super.key,
     this.armazenamentoService,
     this.exploradorService,
+    this.googleAuthService,
+    this.googleDriveService,
+    this.syncService,
     this.selecionarPasta,
   });
 
@@ -35,6 +48,9 @@ class LayoutPrincipal extends StatefulWidget {
 class _LayoutPrincipalState extends State<LayoutPrincipal> {
   late final ArmazenamentoService _armazenamento;
   late final ExploradorService _explorador;
+  late final GoogleAuthService _googleAuth;
+  late final GoogleDriveService _googleDrive;
+  late final SyncService _syncService;
   final TextEditingController _buscaController = TextEditingController();
 
   String? _caminhoRaiz;
@@ -47,8 +63,8 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   double _velocidadeReproducao = 1.0;
   bool _inicializado = false;
 
-  List<FileSystemEntity> _conteudoDaPasta = [];
-  Map<String, DateTime> _datasModificacao = {};
+  List<ItemExplorador> _conteudoDaPasta = [];
+  List<NoArvore> _trilhaDrive = [];
   EstatisticasProgresso _estatisticasPastaAtual = EstatisticasProgresso.vazia;
   EstatisticasProgresso? _estatisticasUltimaPasta;
   Map<String, EstatisticasProgresso> _estatisticasCursos = {};
@@ -56,7 +72,15 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
 
   Map<String, ProgressoArquivo> _progressoGlobal = {};
   Map<String, String> _anotacoesGlobais = {};
+  Map<String, int> _timestampsAnotacoes = {};
   Map<String, String> _meusCursos = {};
+  Map<String, String> _vinculosDrive = {};
+  final Set<String> _cursosDriveRemovidosSessao = {};
+
+  StatusSync _statusSync = StatusSync.desconectado;
+  DateTime? _ultimoSync;
+  Timer? _debounceSync;
+  bool _sincronizandoAgora = false;
 
   CriterioOrdenacao _criterioAtual = CriterioOrdenacao.nome;
   bool _ordemCrescente = true;
@@ -71,13 +95,36 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     super.initState();
     _armazenamento = widget.armazenamentoService ?? ArmazenamentoService();
     _explorador = widget.exploradorService ?? ExploradorService();
+    _googleAuth = widget.googleAuthService ?? GoogleAuthService();
+    _googleDrive =
+        widget.googleDriveService ?? GoogleDriveService(authService: _googleAuth);
+    _syncService = widget.syncService ?? SyncService(authService: _googleAuth);
     _inicializarDadosInternos();
   }
 
   @override
   void dispose() {
+    _debounceSync?.cancel();
     _buscaController.dispose();
     super.dispose();
+  }
+
+  Future<bool> _diretorioLocalExisteSeguro(String caminho) async {
+    if (eChaveVirtual(caminho)) return false;
+    try {
+      return await Directory(caminho).exists();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _arquivoLocalExisteSeguro(String caminho) async {
+    if (eChaveVirtual(caminho)) return false;
+    try {
+      return await File(caminho).exists();
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _inicializarDadosInternos() async {
@@ -86,21 +133,34 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       _armazenamento.carregarCursos(),
       _armazenamento.carregarProgresso(),
       _armazenamento.carregarEstado(),
+      _armazenamento.carregarVinculos(),
+      _armazenamento.carregarTimestampsAnotacoes(),
+      _googleAuth.carregarSessao(),
     ]);
 
     if (!mounted) return;
     final estado = resultados[3] as EstadoApp;
 
     String? pastaValida;
-    if (estado.ultimaPastaAberta != null &&
-        await Directory(estado.ultimaPastaAberta!).exists()) {
-      pastaValida = estado.ultimaPastaAberta;
+    if (estado.ultimaPastaAberta != null) {
+      if (ePastaDrive(estado.ultimaPastaAberta!)) {
+        if (_googleAuth.estaConectado) {
+          pastaValida = estado.ultimaPastaAberta;
+        }
+      } else if (await _diretorioLocalExisteSeguro(estado.ultimaPastaAberta!)) {
+        pastaValida = estado.ultimaPastaAberta;
+      }
     }
 
     String? aulaValida;
-    if (estado.ultimaAulaAberta != null &&
-        await File(estado.ultimaAulaAberta!).exists()) {
-      aulaValida = estado.ultimaAulaAberta;
+    if (estado.ultimaAulaAberta != null) {
+      if (eArquivoDrive(estado.ultimaAulaAberta!)) {
+        if (_googleAuth.estaConectado) {
+          aulaValida = estado.ultimaAulaAberta;
+        }
+      } else if (await _arquivoLocalExisteSeguro(estado.ultimaAulaAberta!)) {
+        aulaValida = estado.ultimaAulaAberta;
+      }
     }
 
     if (!mounted) return;
@@ -108,26 +168,166 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       _anotacoesGlobais = resultados[0] as Map<String, String>;
       _meusCursos = resultados[1] as Map<String, String>;
       _progressoGlobal = resultados[2] as Map<String, ProgressoArquivo>;
+      _vinculosDrive = resultados[4] as Map<String, String>;
+      _timestampsAnotacoes = resultados[5] as Map<String, int>;
       _ultimaPastaSalva = pastaValida;
       _ultimoCursoRaizSalvo = estado.ultimoCursoRaiz;
       _ultimaAulaAberta = estado.ultimaAulaAberta;
       _ultimaAulaValida = aulaValida;
       _velocidadeReproducao = estado.velocidadeReproducao;
+      _statusSync = _googleAuth.estaConectado
+          ? StatusSync.sincronizado
+          : StatusSync.desconectado;
       _inicializado = true;
     });
 
-    // Calcula estatísticas dos cursos e da última pasta em background (sem sair da Landing Page)
     _atualizarEstatisticasDosCursos();
     if (pastaValida != null) {
       _atualizarEstatisticasUltimaPasta(pastaValida);
     }
+    if (aulaValida != null && eArquivoDrive(aulaValida)) {
+      _aquecerNomeDrive(aulaValida);
+    }
+    if (pastaValida != null && ePastaDrive(pastaValida)) {
+      _aquecerNomeDrive(pastaValida);
+    }
+    if (_googleAuth.estaConectado) {
+      _sincronizarComNuvem(silencioso: true);
+    }
+  }
+
+  Future<void> _aquecerNomeDrive(String chave) async {
+    if (!_googleAuth.estaConectado) return;
+    try {
+      final nome = await _googleDrive.obterNomeItem(chave);
+      if (nome != null && mounted) {
+        setState(() {});
+      }
+    } catch (_) {}
+  }
+
+  String _resolverNomeChave(String chave) {
+    if (eChaveSync(chave)) {
+      return nomeDaChaveSync(chave) ?? 'Aula sincronizada';
+    }
+    if (eChaveDrive(chave)) {
+      return _meusCursos[chave] ??
+          _googleDrive.obterNomeEmCache(chave) ??
+          'Google Drive';
+    }
+    return ExploradorService.nomeDoCaminho(chave);
+  }
+
+  String _resolverChaveProgressoPorCaminho(String caminhoOuChave) {
+    for (final item in _conteudoDaPasta) {
+      if (item.chave == caminhoOuChave) {
+        return item.chaveProgresso;
+      }
+    }
+    if (!eChaveVirtual(caminhoOuChave)) {
+      return ExploradorService.resolverChaveSyncLocal(
+            caminhoOuChave,
+            _vinculosDrive,
+          ) ??
+          ExploradorService.normalizarCaminho(caminhoOuChave);
+    }
+    return caminhoOuChave;
+  }
+
+  void _agendarSyncNuvem() {
+    if (!_googleAuth.estaConectado) return;
+    _debounceSync?.cancel();
+    _debounceSync = Timer(const Duration(seconds: 2), () {
+      if (mounted && _googleAuth.estaConectado) {
+        _sincronizarComNuvem(silencioso: true);
+      }
+    });
+  }
+
+  Future<void> _sincronizarComNuvem({bool silencioso = false}) async {
+    if (!_googleAuth.estaConectado || _sincronizandoAgora) return;
+    _sincronizandoAgora = true;
+    if (mounted) {
+      setState(() => _statusSync = StatusSync.sincronizando);
+    }
+
+    try {
+      final res = await _syncService.sincronizar(
+        cursosLocais: _meusCursos,
+        progressoLocal: _progressoGlobal,
+        anotacoesLocais: _anotacoesGlobais,
+        timestampsAnotacoesLocais: _timestampsAnotacoes,
+        velocidadeLocal: _velocidadeReproducao,
+        cursosDriveRemovidos: _cursosDriveRemovidosSessao,
+      );
+
+      if (!mounted) return;
+      _explorador.invalidarCacheEstatisticas();
+      _googleDrive.invalidarCacheEstatisticas();
+      setState(() {
+        _meusCursos = res.cursosMesclados;
+        _progressoGlobal = res.progressoMesclado;
+        _anotacoesGlobais = res.anotacoesMescladas;
+        _timestampsAnotacoes = res.timestampsAnotacoes;
+        _velocidadeReproducao = res.velocidadeReproducao;
+        _ultimoSync = res.sincronizadoEm;
+        _statusSync = StatusSync.sincronizado;
+      });
+
+      await Future.wait([
+        _armazenamento.salvarCursos(_meusCursos),
+        _armazenamento.salvarProgresso(_progressoGlobal),
+        _armazenamento.salvarAnotacoes(_anotacoesGlobais),
+        _armazenamento.salvarTimestampsAnotacoes(_timestampsAnotacoes),
+        _persistirEstadoAtual(),
+      ]);
+
+      await _atualizarEstatisticasDosCursos();
+      final pastaAtual = _caminhoPastaAtual;
+      if (pastaAtual != null) {
+        final versao = ++_versaoCarregamento;
+        await _recalcularEstatisticas(pastaAtual, versao);
+      } else if (_ultimaPastaSalva != null) {
+        await _atualizarEstatisticasUltimaPasta(_ultimaPastaSalva!);
+      }
+
+      if (!silencioso && mounted) {
+        _mostrarAviso('Sincronização com a conta Google concluída!');
+      }
+    } catch (e) {
+      debugPrint('Erro ao sincronizar com nuvem: $e');
+      if (mounted) {
+        setState(() => _statusSync = StatusSync.erro);
+        if (!silencioso) {
+          _mostrarAviso('Não foi possível sincronizar com o Google agora.');
+        }
+      }
+    } finally {
+      _sincronizandoAgora = false;
+    }
   }
 
   Future<void> _atualizarEstatisticasUltimaPasta(String caminhoPasta) async {
-    final stats = await _explorador.calcularEstatisticasRecursivas(
-      caminhoPasta,
-      _progressoGlobal,
-    );
+    EstatisticasProgresso stats;
+    if (ePastaDrive(caminhoPasta)) {
+      if (!_googleAuth.estaConectado) return;
+      try {
+        stats = await _googleDrive.calcularEstatisticasRecursivas(
+          caminhoPasta,
+          _progressoGlobal,
+          chaveCursoRaiz: _ultimoCursoRaizSalvo ?? caminhoPasta,
+        );
+      } catch (e) {
+        debugPrint('Erro ao calcular estatísticas Drive da última pasta: $e');
+        return;
+      }
+    } else {
+      stats = await _explorador.calcularEstatisticasRecursivas(
+        caminhoPasta,
+        _progressoGlobal,
+        vinculosDrive: _vinculosDrive,
+      );
+    }
     if (!mounted) return;
     setState(() {
       _estatisticasUltimaPasta = stats;
@@ -169,6 +369,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       _nomePastaAtual = null;
       _caminhoRaiz = null;
       _conteudoDaPasta = [];
+      _trilhaDrive = [];
       _filtroAtual = FiltroTipo.todos;
       _filtroStatus = FiltroStatus.todos;
       _termoBusca = '';
@@ -182,7 +383,20 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   String? _nomeUltimoCursoOuPasta() {
     final pasta = _ultimaPastaSalva;
     if (pasta == null) return null;
+    if (ePastaDrive(pasta)) {
+      if (_meusCursos.containsKey(pasta)) {
+        return _meusCursos[pasta];
+      }
+      final nomeSub = _googleDrive.obterNomeEmCache(pasta);
+      if (_ultimoCursoRaizSalvo != null &&
+          _meusCursos.containsKey(_ultimoCursoRaizSalvo)) {
+        final nomeRaiz = _meusCursos[_ultimoCursoRaizSalvo]!;
+        return nomeSub != null ? '$nomeRaiz • $nomeSub' : nomeRaiz;
+      }
+      return nomeSub ?? 'Google Drive';
+    }
     for (final entry in _meusCursos.entries) {
+      if (eChaveDrive(entry.key)) continue;
       if (ExploradorService.estaDentroDaRaiz(pasta, entry.key)) {
         final nomeSub = ExploradorService.nomeDoCaminho(pasta);
         if (ExploradorService.normalizarCaminho(pasta) ==
@@ -199,15 +413,56 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     final cursosAtuais = Map<String, String>.from(_meusCursos);
     final novasStats = <String, EstatisticasProgresso>{};
     for (final caminho in cursosAtuais.keys) {
-      novasStats[caminho] = await _explorador.calcularEstatisticasRecursivas(
-        caminho,
-        _progressoGlobal,
-      );
+      if (ePastaDrive(caminho)) {
+        if (!_googleAuth.estaConectado) continue;
+        try {
+          novasStats[caminho] = await _googleDrive.calcularEstatisticasRecursivas(
+            caminho,
+            _progressoGlobal,
+            chaveCursoRaiz: caminho,
+          );
+        } catch (e) {
+          debugPrint('Erro ao calcular estatísticas do curso Drive $caminho: $e');
+          final cache = _googleDrive.obterEstatisticaEmCache(caminho);
+          if (cache != null) novasStats[caminho] = cache;
+        }
+      } else {
+        novasStats[caminho] = await _explorador.calcularEstatisticasRecursivas(
+          caminho,
+          _progressoGlobal,
+          vinculosDrive: _vinculosDrive,
+        );
+      }
     }
     if (!mounted) return;
     setState(() {
       _estatisticasCursos = novasStats;
     });
+  }
+
+  Future<void> _gerenciarGoogleDrive() async {
+    final estavaConectado = _googleAuth.estaConectado;
+    await mostrarDialogoConectarGoogleDrive(
+      context,
+      authService: _googleAuth,
+      statusSync: _statusSync,
+      ultimoSync: _ultimoSync,
+      onSincronizarAgora: _googleAuth.estaConectado
+          ? () => _sincronizarComNuvem(silencioso: false)
+          : null,
+    );
+    if (!mounted) return;
+    if (!_googleAuth.estaConectado) {
+      _googleDrive.limparTodosOsCaches();
+      _syncService.limparCache();
+      setState(() {
+        _statusSync = StatusSync.desconectado;
+        _ultimoSync = null;
+      });
+    } else if (!estavaConectado) {
+      await _sincronizarComNuvem(silencioso: false);
+    }
+    await _atualizarEstatisticasDosCursos();
   }
 
   void _mostrarAviso(String mensagem, {SnackBarAction? action}) {
@@ -232,9 +487,55 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   }
 
   // =========================================================
-  // CURSOS (FAVORITOS)
+  // CURSOS (FAVORITOS E VÍNCULO LOCAL ↔ DRIVE)
   // =========================================================
   Future<void> _adicionarNovoCurso() async {
+    OrigemItem? fonte = OrigemItem.local;
+    if (widget.selecionarPasta == null) {
+      fonte = await mostrarDialogoEscolherFonteCurso(
+        context,
+        driveConectado: _googleAuth.estaConectado,
+        emailDrive: _googleAuth.sessaoAtual.emailUsuario,
+      );
+      if (fonte == null || !mounted) return;
+    }
+
+    if (fonte == OrigemItem.googleDrive) {
+      if (!_googleAuth.estaConectado) {
+        final conectou = await mostrarDialogoConectarGoogleDrive(
+          context,
+          authService: _googleAuth,
+          statusSync: _statusSync,
+          ultimoSync: _ultimoSync,
+        );
+        if (!conectou || !mounted) return;
+      }
+
+      final pastaDrive = await mostrarSeletorPastaGoogleDrive(
+        context,
+        driveService: _googleDrive,
+      );
+      if (pastaDrive == null || !mounted) return;
+
+      final nomeEscolhido = await mostrarDialogoNomearCurso(
+        context,
+        nomeSugerido: pastaDrive.nome,
+      );
+      if (nomeEscolhido == null || !mounted) return;
+
+      _cursosDriveRemovidosSessao.remove(pastaDrive.chave);
+      setState(() {
+        _meusCursos[pastaDrive.chave] = nomeEscolhido;
+      });
+      final salvou = await _armazenamento.salvarCursos(_meusCursos);
+      if (!salvou) {
+        _mostrarAviso('Não foi possível salvar a lista de cursos.');
+      }
+      await _atualizarEstatisticasDosCursos();
+      _agendarSyncNuvem();
+      return;
+    }
+
     final String? caminhoEscolhido = await _escolherDiretorio(
       'Selecionar Pasta do Curso',
     );
@@ -257,6 +558,93 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       _mostrarAviso('Não foi possível salvar a lista de cursos.');
     }
     await _atualizarEstatisticasDosCursos();
+  }
+
+  /// Vincula um curso local (Windows) à pasta equivalente no Google Drive (Ubuntu),
+  /// migrando progresso e anotações locais para chaves canônicas `sync://<driveId>/<relativo>`.
+  Future<void> _vincularCursoAoDrive(String caminhoLocal) async {
+    final localNorm = ExploradorService.normalizarCaminho(caminhoLocal);
+    final nomeCurso = _meusCursos[localNorm] ?? ExploradorService.nomeDoCaminho(localNorm);
+
+    if (!_googleAuth.estaConectado) {
+      final conectou = await mostrarDialogoConectarGoogleDrive(
+        context,
+        authService: _googleAuth,
+        statusSync: _statusSync,
+        ultimoSync: _ultimoSync,
+      );
+      if (!conectou || !mounted) return;
+    }
+
+    final pastaDrive = await mostrarSeletorPastaGoogleDrive(
+      context,
+      driveService: _googleDrive,
+      titulo: 'Vincular "$nomeCurso" ao Google Drive',
+      textoConfirmar: 'Vincular esta pasta',
+    );
+    if (pastaDrive == null || !mounted) return;
+
+    final novosVinculos = Map<String, String>.from(_vinculosDrive)
+      ..[localNorm] = pastaDrive.chave;
+    final agoraMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+
+    // Migra progresso local deste curso para a chave canônica sync://
+    int migradosProg = 0;
+    final novoProgresso = Map<String, ProgressoArquivo>.from(_progressoGlobal);
+    _progressoGlobal.forEach((chave, reg) {
+      final syncKey = ExploradorService.resolverChaveSyncLocal(
+        chave,
+        {localNorm: pastaDrive.chave},
+      );
+      if (syncKey != null) {
+        final existente = novoProgresso[syncKey];
+        if (existente == null || reg.atualizadoEmMs >= existente.atualizadoEmMs) {
+          novoProgresso[syncKey] =
+              reg.atualizadoEmMs > 0 ? reg : reg.comTimestamp(agoraMs);
+        }
+        migradosProg++;
+      }
+    });
+
+    // Migra anotações locais deste curso para a chave canônica sync://
+    final novasAnotacoes = Map<String, String>.from(_anotacoesGlobais);
+    final novosTimestamps = Map<String, int>.from(_timestampsAnotacoes);
+    _anotacoesGlobais.forEach((chave, texto) {
+      final syncKey = ExploradorService.resolverChaveSyncLocal(
+        chave,
+        {localNorm: pastaDrive.chave},
+      );
+      if (syncKey != null && !novasAnotacoes.containsKey(syncKey)) {
+        novasAnotacoes[syncKey] = texto;
+        novosTimestamps[syncKey] = _timestampsAnotacoes[chave] ?? agoraMs;
+      }
+    });
+
+    _explorador.invalidarCacheEstatisticas();
+    _googleDrive.invalidarCacheEstatisticas();
+    setState(() {
+      _vinculosDrive = novosVinculos;
+      _progressoGlobal = novoProgresso;
+      _anotacoesGlobais = novasAnotacoes;
+      _timestampsAnotacoes = novosTimestamps;
+    });
+
+    await Future.wait([
+      _armazenamento.salvarVinculos(_vinculosDrive),
+      _armazenamento.salvarProgresso(_progressoGlobal),
+      _armazenamento.salvarAnotacoes(_anotacoesGlobais),
+      _armazenamento.salvarTimestampsAnotacoes(_timestampsAnotacoes),
+    ]);
+
+    if (_caminhoPastaAtual != null) {
+      await _carregarPasta(_caminhoPastaAtual!, salvarEstado: false);
+    }
+    await _atualizarEstatisticasDosCursos();
+    await _sincronizarComNuvem(silencioso: true);
+
+    _mostrarAviso(
+      '"$nomeCurso" vinculado ao Google Drive ($migradosProg ${migradosProg == 1 ? 'aula sincronizada' : 'aulas sincronizadas'}).',
+    );
   }
 
   /// Reaponta um curso movido para uma nova pasta no disco, migrando
@@ -360,6 +748,10 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     final nomeRemovido = _meusCursos[caminho];
     if (nomeRemovido == null) return;
 
+    if (ePastaDrive(caminho)) {
+      _cursosDriveRemovidosSessao.add(caminho);
+    }
+
     setState(() {
       _meusCursos.remove(caminho);
       _estatisticasCursos.remove(caminho);
@@ -369,6 +761,9 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       _mostrarAviso('Não foi possível salvar a lista de cursos.');
       return;
     }
+    if (ePastaDrive(caminho)) {
+      _agendarSyncNuvem();
+    }
 
     _mostrarAviso(
       'Atalho "$nomeRemovido" removido.',
@@ -376,11 +771,15 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
         label: 'Desfazer',
         onPressed: () async {
           if (!mounted) return;
+          _cursosDriveRemovidosSessao.remove(caminho);
           setState(() {
             _meusCursos[caminho] = nomeRemovido;
           });
           await _armazenamento.salvarCursos(_meusCursos);
           await _atualizarEstatisticasDosCursos();
+          if (ePastaDrive(caminho)) {
+            _agendarSyncNuvem();
+          }
         },
       ),
     );
@@ -395,27 +794,35 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     Duration? posicaoAtualVideo,
     ValueChanged<Duration>? onPularParaTempo,
   }) async {
-    final chave = ExploradorService.normalizarCaminho(caminhoAbsoluto);
+    final chave = _resolverChaveProgressoPorCaminho(caminhoAbsoluto);
     final novoTexto = await mostrarDialogoAnotacao(
       context,
       nomeExibicao: nomeExibicao,
-      textoInicial: _anotacoesGlobais[chave] ?? '',
+      textoInicial: _anotacoesGlobais[chave] ??
+          _anotacoesGlobais[ExploradorService.normalizarCaminho(caminhoAbsoluto)] ??
+          '',
       posicaoAtualVideo: posicaoAtualVideo,
       onPularParaTempo: onPularParaTempo,
     );
     if (novoTexto == null || !mounted) return;
 
+    final agoraMs = DateTime.now().toUtc().millisecondsSinceEpoch;
     setState(() {
       if (novoTexto.trim().isEmpty) {
         _anotacoesGlobais.remove(chave);
       } else {
         _anotacoesGlobais[chave] = novoTexto;
       }
+      _timestampsAnotacoes[chave] = agoraMs;
     });
 
     final salvou = await _armazenamento.salvarAnotacoes(_anotacoesGlobais);
+    await _armazenamento.salvarTimestampsAnotacoes(_timestampsAnotacoes);
     if (!salvou) {
       _mostrarAviso('Não foi possível salvar a anotação.');
+    }
+    if (eChaveVirtual(chave)) {
+      _agendarSyncNuvem();
     }
   }
 
@@ -423,9 +830,29 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   // NAVEGAÇÃO E ESTATÍSTICAS ASSÍNCRONAS
   // =========================================================
   bool get _podeVoltar {
-    if (_caminhoPastaAtual == null || _caminhoRaiz == null) return false;
+    if (_caminhoPastaAtual == null) return false;
+    if (ePastaDrive(_caminhoPastaAtual!)) {
+      return _trilhaDrive.length > 1;
+    }
+    if (_caminhoRaiz == null) return false;
     return ExploradorService.normalizarCaminho(_caminhoPastaAtual!) !=
         ExploradorService.normalizarCaminho(_caminhoRaiz!);
+  }
+
+  void _voltarNivel() {
+    if (!_podeVoltar || _caminhoPastaAtual == null) return;
+    if (ePastaDrive(_caminhoPastaAtual!)) {
+      final pai = _trilhaDrive[_trilhaDrive.length - 2].caminho;
+      _carregarPasta(pai);
+    } else {
+      final pastaPai = Directory(_caminhoPastaAtual!).parent.path;
+      _carregarPasta(pastaPai);
+    }
+  }
+
+  String _prefixoRelativoDriveAtual() {
+    if (_trilhaDrive.length <= 1) return '';
+    return _trilhaDrive.sublist(1).map((n) => n.nome).join('/');
   }
 
   Future<void> _abrirDiretorio() async {
@@ -437,6 +864,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     final caminhoNorm = ExploradorService.normalizarCaminho(caminhoEscolhido);
     setState(() {
       _caminhoRaiz = caminhoNorm;
+      _trilhaDrive = [];
     });
     await _carregarPasta(caminhoNorm);
   }
@@ -451,6 +879,15 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       });
     }
 
+    if (ePastaDrive(caminhoNorm)) {
+      await _carregarPastaDrive(
+        caminhoNorm,
+        versaoAtual: versaoAtual,
+        salvarEstado: salvarEstado,
+      );
+      return;
+    }
+
     ConteudoPastaCarregado carregado;
     try {
       carregado = await _explorador.carregarPasta(caminhoNorm);
@@ -460,7 +897,8 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       }
       String? cursoAssociado;
       for (final chaveCurso in _meusCursos.keys) {
-        if (ExploradorService.estaDentroDaRaiz(caminhoNorm, chaveCurso)) {
+        if (!eChaveDrive(chaveCurso) &&
+            ExploradorService.estaDentroDaRaiz(caminhoNorm, chaveCurso)) {
           cursoAssociado = chaveCurso;
           break;
         }
@@ -486,24 +924,41 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
 
     if (!mounted || versaoAtual != _versaoCarregamento) return;
 
-    final ordenadas = _explorador.ordenarEntidades(
-      carregado.entidades,
+    final itensLocais = carregado.entidades.map((e) {
+      final norm = ExploradorService.normalizarCaminho(e.path);
+      final isPasta = e is Directory;
+      final syncKey = isPasta
+          ? null
+          : ExploradorService.resolverChaveSyncLocal(norm, _vinculosDrive);
+      return ItemExplorador(
+        chave: norm,
+        nome: ExploradorService.nomeDoCaminho(norm),
+        isPasta: isPasta,
+        dataModificacao:
+            carregado.datasModificacao[norm] ?? DateTime.fromMillisecondsSinceEpoch(0),
+        origem: OrigemItem.local,
+        chaveSync: syncKey,
+      );
+    }).toList();
+
+    final ordenados = _explorador.ordenarItens(
+      itensLocais,
       criterio: _criterioAtual,
       crescente: _ordemCrescente,
-      datasModificacao: carregado.datasModificacao,
     );
 
     setState(() {
       if (_caminhoRaiz == null ||
+          eChaveDrive(_caminhoRaiz!) ||
           !ExploradorService.estaDentroDaRaiz(carregado.caminhoNormalizado, _caminhoRaiz!)) {
         _caminhoRaiz = carregado.caminhoNormalizado;
       }
+      _trilhaDrive = [];
       _caminhoPastaAtual = carregado.caminhoNormalizado;
       _nomePastaAtual = carregado.nomePasta;
       _ultimaPastaSalva = carregado.caminhoNormalizado;
       _ultimoCursoRaizSalvo = _caminhoRaiz;
-      _datasModificacao = carregado.datasModificacao;
-      _conteudoDaPasta = ordenadas;
+      _conteudoDaPasta = ordenados;
       _estatisticasPastaAtual =
           _explorador.obterEstatisticaEmCache(carregado.caminhoNormalizado) ??
               EstatisticasProgresso.vazia;
@@ -516,11 +971,147 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     await _recalcularEstatisticas(carregado.caminhoNormalizado, versaoAtual);
   }
 
-  Future<void> _recalcularEstatisticas(String caminhoPasta, int versao) async {
-    final stats = await _explorador.calcularEstatisticasRecursivas(
-      caminhoPasta,
-      _progressoGlobal,
+  Future<void> _carregarPastaDrive(
+    String chavePasta, {
+    required int versaoAtual,
+    required bool salvarEstado,
+  }) async {
+    if (!_googleAuth.estaConectado) {
+      if (mounted && versaoAtual == _versaoCarregamento) {
+        setState(() => _carregandoPasta = false);
+      }
+      _mostrarAviso(
+        'Conecte sua conta Google para abrir este curso.',
+        action: SnackBarAction(
+          label: 'Conectar',
+          onPressed: _gerenciarGoogleDrive,
+        ),
+      );
+      return;
+    }
+
+    String? nomePasta = _meusCursos[chavePasta];
+    if (nomePasta == null) {
+      for (final no in _trilhaDrive) {
+        if (no.caminho == chavePasta) {
+          nomePasta = no.nome;
+          break;
+        }
+      }
+    }
+    if (nomePasta == null) {
+      for (final item in _conteudoDaPasta) {
+        if (item.chave == chavePasta) {
+          nomePasta = item.nome;
+          break;
+        }
+      }
+    }
+    nomePasta ??= _googleDrive.obterNomeEmCache(chavePasta);
+    if (nomePasta == null) {
+      try {
+        nomePasta = await _googleDrive.obterNomeItem(chavePasta);
+      } catch (_) {}
+    }
+    nomePasta ??= 'Google Drive';
+
+    // Calcula trilha/raiz antes de listar para montar chaves canônicas sync://<rootId>/<relativo>
+    final novaTrilha = List<NoArvore>.from(_trilhaDrive);
+    final idxExistente = novaTrilha.indexWhere((n) => n.caminho == chavePasta);
+    String novaRaiz = _caminhoRaiz ?? chavePasta;
+
+    if (idxExistente >= 0) {
+      novaTrilha.removeRange(idxExistente + 1, novaTrilha.length);
+      novaRaiz = novaTrilha.first.caminho;
+    } else if (_meusCursos.containsKey(chavePasta) ||
+        novaTrilha.isEmpty ||
+        !ePastaDrive(novaRaiz)) {
+      novaTrilha
+        ..clear()
+        ..add(NoArvore(caminho: chavePasta, nome: nomePasta, nivel: 0));
+      novaRaiz = chavePasta;
+    } else {
+      novaTrilha.add(
+        NoArvore(caminho: chavePasta, nome: nomePasta, nivel: novaTrilha.length),
+      );
+    }
+
+    final prefixoRel = novaTrilha.length <= 1
+        ? ''
+        : novaTrilha.sublist(1).map((n) => n.nome).join('/');
+
+    List<ItemExplorador> itens;
+    try {
+      itens = await _googleDrive.listarPasta(
+        chavePasta,
+        chaveCursoRaiz: novaRaiz,
+        prefixoRelativo: prefixoRel,
+      );
+    } catch (e) {
+      debugPrint('Erro ao listar pasta do Google Drive: $e');
+      if (mounted && versaoAtual == _versaoCarregamento) {
+        setState(() => _carregandoPasta = false);
+      }
+      _mostrarAviso(
+        'Não foi possível carregar a pasta do Google Drive.',
+        action: SnackBarAction(
+          label: 'Reconectar',
+          onPressed: _gerenciarGoogleDrive,
+        ),
+      );
+      return;
+    }
+
+    if (!mounted || versaoAtual != _versaoCarregamento) return;
+
+    final ordenados = _explorador.ordenarItens(
+      itens,
+      criterio: _criterioAtual,
+      crescente: _ordemCrescente,
     );
+
+    setState(() {
+      _caminhoRaiz = novaRaiz;
+      _trilhaDrive = novaTrilha;
+      _caminhoPastaAtual = chavePasta;
+      _nomePastaAtual = nomePasta;
+      _ultimaPastaSalva = chavePasta;
+      _ultimoCursoRaizSalvo = novaRaiz;
+      _conteudoDaPasta = ordenados;
+      _estatisticasPastaAtual =
+          _googleDrive.obterEstatisticaEmCache(chavePasta) ??
+              EstatisticasProgresso.vazia;
+    });
+
+    if (salvarEstado) {
+      _persistirEstadoAtual();
+    }
+
+    await _recalcularEstatisticas(chavePasta, versaoAtual);
+  }
+
+  Future<void> _recalcularEstatisticas(String caminhoPasta, int versao) async {
+    EstatisticasProgresso stats;
+    if (ePastaDrive(caminhoPasta)) {
+      try {
+        stats = await _googleDrive.calcularEstatisticasRecursivas(
+          caminhoPasta,
+          _progressoGlobal,
+          chaveCursoRaiz: _caminhoRaiz ?? caminhoPasta,
+          prefixoRelativo: _prefixoRelativoDriveAtual(),
+        );
+      } catch (e) {
+        debugPrint('Erro ao calcular estatísticas Drive: $e');
+        stats = _googleDrive.obterEstatisticaEmCache(caminhoPasta) ??
+            EstatisticasProgresso.vazia;
+      }
+    } else {
+      stats = await _explorador.calcularEstatisticasRecursivas(
+        caminhoPasta,
+        _progressoGlobal,
+        vinculosDrive: _vinculosDrive,
+      );
+    }
 
     if (!mounted || versao != _versaoCarregamento) return;
     setState(() {
@@ -530,11 +1121,10 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   }
 
   void _reordenarLista() {
-    _conteudoDaPasta = _explorador.ordenarEntidades(
+    _conteudoDaPasta = _explorador.ordenarItens(
       _conteudoDaPasta,
       criterio: _criterioAtual,
       crescente: _ordemCrescente,
-      datasModificacao: _datasModificacao,
     );
   }
 
@@ -545,11 +1135,15 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     String caminhoArquivo,
     ProgressoArquivo novoProgresso,
   ) async {
-    final chave = ExploradorService.normalizarCaminho(caminhoArquivo);
+    final chave = _resolverChaveProgressoPorCaminho(caminhoArquivo);
+    final comTs = novoProgresso.atualizadoEmMs > 0
+        ? novoProgresso
+        : novoProgresso.comTimestamp();
     _explorador.invalidarCacheEstatisticas();
+    _googleDrive.invalidarCacheEstatisticas();
 
     setState(() {
-      _progressoGlobal[chave] = novoProgresso;
+      _progressoGlobal[chave] = comTs;
     });
 
     final salvou = await _armazenamento.salvarProgresso(_progressoGlobal);
@@ -563,6 +1157,9 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       await _recalcularEstatisticas(pastaAtual, versao);
     }
     await _atualizarEstatisticasDosCursos();
+    if (eChaveVirtual(chave)) {
+      _agendarSyncNuvem();
+    }
   }
 
   Future<void> _alternarConclusaoPasta(
@@ -570,23 +1167,57 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     String nomePasta,
     bool marcarComoConcluida,
   ) async {
-    final arquivos = await _explorador.listarArquivosDeEstudoRecursivo(caminhoPasta);
+    List<String> arquivos;
+    try {
+      if (ePastaDrive(caminhoPasta)) {
+        final prefixoPai = _prefixoRelativoDriveAtual();
+        final prefixoFilha =
+            prefixoPai.isEmpty ? nomePasta : '$prefixoPai/$nomePasta';
+        arquivos = await _googleDrive.listarArquivosDeEstudoRecursivo(
+          caminhoPasta,
+          chaveCursoRaiz: _caminhoRaiz ?? caminhoPasta,
+          prefixoRelativo: prefixoFilha,
+        );
+      } else {
+        final locais = await _explorador.listarArquivosDeEstudoRecursivo(caminhoPasta);
+        arquivos = locais
+            .map(
+              (c) =>
+                  ExploradorService.resolverChaveSyncLocal(c, _vinculosDrive) ?? c,
+            )
+            .toList();
+      }
+    } catch (e) {
+      debugPrint('Erro ao listar arquivos para concluir pasta: $e');
+      _mostrarAviso('Não foi possível acessar as aulas de "$nomePasta".');
+      return;
+    }
+
     if (arquivos.isEmpty) {
       _mostrarAviso('Nenhum arquivo de estudo encontrado em "$nomePasta".');
       return;
     }
 
-    // Guarda snapshot para suportar "Desfazer"
     final snapshotAnterior = <String, ProgressoArquivo?>{
       for (final arq in arquivos) arq: _progressoGlobal[arq],
     };
 
+    final agoraMs = DateTime.now().toUtc().millisecondsSinceEpoch;
     _explorador.invalidarCacheEstatisticas();
+    _googleDrive.invalidarCacheEstatisticas();
     setState(() {
       for (final arq in arquivos) {
         _progressoGlobal[arq] = marcarComoConcluida
-            ? const ProgressoArquivo(progresso: 1.0, concluido: true)
-            : ProgressoArquivo.zerado;
+            ? ProgressoArquivo(
+                progresso: 1.0,
+                concluido: true,
+                atualizadoEmMs: agoraMs,
+              )
+            : ProgressoArquivo(
+                progresso: 0.0,
+                concluido: false,
+                atualizadoEmMs: agoraMs,
+              );
       }
     });
 
@@ -602,6 +1233,9 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       await _recalcularEstatisticas(pastaAtual, versao);
     }
     await _atualizarEstatisticasDosCursos();
+    if (arquivos.any(eChaveVirtual)) {
+      _agendarSyncNuvem();
+    }
 
     _mostrarAviso(
       marcarComoConcluida
@@ -612,6 +1246,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
         onPressed: () async {
           if (!mounted) return;
           _explorador.invalidarCacheEstatisticas();
+          _googleDrive.invalidarCacheEstatisticas();
           setState(() {
             snapshotAnterior.forEach((arq, anterior) {
               if (anterior == null) {
@@ -628,6 +1263,9 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
             await _recalcularEstatisticas(pAtual, v);
           }
           await _atualizarEstatisticasDosCursos();
+          if (arquivos.any(eChaveVirtual)) {
+            _agendarSyncNuvem();
+          }
         },
       ),
     );
@@ -654,19 +1292,27 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     });
     _persistirEstadoAtual();
 
-    if (!Platform.isWindows) return;
-    Process.run('explorer', [caminhoNorm]).catchError((e) {
+    if (eArquivoDrive(caminhoNorm)) {
+      final url = GoogleDriveService.urlVisualizacaoNavegador(caminhoNorm);
+      PlataformaService.abrirUrl(url).catchError((e) {
+        debugPrint('Erro ao abrir arquivo do Drive no navegador: $e');
+        _mostrarAviso('Não foi possível abrir o arquivo no navegador.');
+        return null;
+      });
+      return;
+    }
+
+    PlataformaService.abrirArquivoLocal(caminhoNorm).catchError((e) {
       debugPrint('Erro ao abrir arquivo: $e');
       _mostrarAviso('Não foi possível abrir o arquivo.');
-      return ProcessResult(0, 1, '', '$e');
+      return null;
     });
   }
 
   Future<void> _abrirVideoNoPlayerEmbutido(String caminhoVideoNorm) async {
     final videosDaPasta = _conteudoDaPasta
-        .whereType<File>()
-        .map((f) => ExploradorService.normalizarCaminho(f.path))
-        .where((c) => ExploradorService.eVideo(ExploradorService.nomeDoCaminho(c)))
+        .where((item) => !item.isPasta && ExploradorService.eVideo(item.nome))
+        .map((item) => item.chave)
         .toList();
 
     final playlist = videosDaPasta.contains(caminhoVideoNorm)
@@ -692,9 +1338,13 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
           onVelocidadeAlterada: (vel) {
             setState(() => _velocidadeReproducao = vel);
             _persistirEstadoAtual();
+            _agendarSyncNuvem();
           },
           onAbrirAnotacao: _abrirPainelAnotacao,
           onAbrirExterno: _abrirArquivoNoSistema,
+          googleDriveService: _googleDrive,
+          resolverNomeArquivo: _resolverNomeChave,
+          resolverChaveProgresso: _resolverChaveProgressoPorCaminho,
           onAulaTrocada: (novoCaminho) {
             setState(() {
               _ultimaAulaAberta = novoCaminho;
@@ -707,8 +1357,8 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
     );
   }
 
-  void _abrirAulaPadrao(String caminhoNorm) {
-    final nome = ExploradorService.nomeDoCaminho(caminhoNorm);
+  void _abrirAulaPadrao(String caminhoNorm, {String? nomeArquivo}) {
+    final nome = nomeArquivo ?? _resolverNomeChave(caminhoNorm);
     if (ExploradorService.eVideo(nome)) {
       _abrirVideoNoPlayerEmbutido(caminhoNorm);
     } else {
@@ -718,20 +1368,21 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
 
   /// Retorna a aula recomendada para retomar na pasta atual (última aberta pendente ou 1ª pendente).
   ({String caminho, String nomeExibicao, bool eRetomada})? _obterProximaAulaPendente() {
-    final arquivosEstudo = _conteudoDaPasta.whereType<File>().where((f) {
-      return ExploradorService.eArquivoDeEstudo(ExploradorService.nomeDoCaminho(f.path));
+    final arquivosEstudo = _conteudoDaPasta.where((item) {
+      return !item.isPasta && ExploradorService.eArquivoDeEstudo(item.nome);
     }).toList();
     if (arquivosEstudo.isEmpty) return null;
 
     if (_ultimaAulaAberta != null) {
-      for (final f in arquivosEstudo) {
-        final norm = ExploradorService.normalizarCaminho(f.path);
-        if (norm == _ultimaAulaAberta) {
-          final reg = _progressoGlobal[norm] ?? ProgressoArquivo.zerado;
+      for (final item in arquivosEstudo) {
+        if (item.chave == _ultimaAulaAberta) {
+          final reg = _progressoGlobal[item.chaveProgresso] ??
+              _progressoGlobal[item.chave] ??
+              ProgressoArquivo.zerado;
           if (!reg.concluido) {
             return (
-              caminho: norm,
-              nomeExibicao: ExploradorService.limparExtensao(ExploradorService.nomeDoCaminho(norm)),
+              caminho: item.chave,
+              nomeExibicao: ExploradorService.limparExtensao(item.nome),
               eRetomada: true,
             );
           }
@@ -739,13 +1390,14 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
       }
     }
 
-    for (final f in arquivosEstudo) {
-      final norm = ExploradorService.normalizarCaminho(f.path);
-      final reg = _progressoGlobal[norm] ?? ProgressoArquivo.zerado;
+    for (final item in arquivosEstudo) {
+      final reg = _progressoGlobal[item.chaveProgresso] ??
+          _progressoGlobal[item.chave] ??
+          ProgressoArquivo.zerado;
       if (!reg.concluido) {
         return (
-          caminho: norm,
-          nomeExibicao: ExploradorService.limparExtensao(ExploradorService.nomeDoCaminho(norm)),
+          caminho: item.chave,
+          nomeExibicao: ExploradorService.limparExtensao(item.nome),
           eRetomada: false,
         );
       }
@@ -923,13 +1575,20 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
   @override
   Widget build(BuildContext context) {
     final bool exibindoHome = _caminhoPastaAtual == null;
-    final arvore = ExploradorService.construirArvore(_caminhoRaiz, _caminhoPastaAtual);
-    final listaExibicao = _explorador.filtrarEntidades(
+    final bool pastaAtualEDrive =
+        _caminhoPastaAtual != null && ePastaDrive(_caminhoPastaAtual!);
+    final arvore = pastaAtualEDrive
+        ? _trilhaDrive
+        : ExploradorService.construirArvore(_caminhoRaiz, _caminhoPastaAtual);
+    final listaExibicao = _explorador.filtrarItens(
       _conteudoDaPasta,
       _filtroAtual,
       filtroStatus: _filtroStatus,
       termoBusca: _termoBusca,
       progressoGlobal: _progressoGlobal,
+      obterEstatisticaPasta: (chavePasta) => ePastaDrive(chavePasta)
+          ? _googleDrive.obterEstatisticaEmCache(chavePasta)
+          : _explorador.obterEstatisticaEmCache(chavePasta),
     );
     final String rotuloOrdenacao =
         _criterioAtual == CriterioOrdenacao.nome ? 'Nome' : 'Data';
@@ -956,13 +1615,25 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
                             meusCursos: _meusCursos,
                             estatisticasCursos: _estatisticasCursos,
                             anotacoesGlobais: _anotacoesGlobais,
+                            vinculosDrive: _vinculosDrive,
                             ultimaPastaValida: _ultimaPastaSalva,
                             nomeUltimoCursoOuPasta: _nomeUltimoCursoOuPasta(),
                             estatisticasUltimaPasta: _estatisticasUltimaPasta,
                             ultimaAulaValida: _ultimaAulaValida,
-                            progressoUltimaAula: _ultimaAulaValida != null
-                                ? _progressoGlobal[_ultimaAulaValida!]
+                            nomeUltimaAula: _ultimaAulaValida != null
+                                ? ExploradorService.limparExtensao(
+                                    _resolverNomeChave(_ultimaAulaValida!),
+                                  )
                                 : null,
+                            progressoUltimaAula: _ultimaAulaValida != null
+                                ? (_progressoGlobal[_resolverChaveProgressoPorCaminho(_ultimaAulaValida!)] ??
+                                    _progressoGlobal[_ultimaAulaValida!])
+                                : null,
+                            driveConectado: _googleAuth.estaConectado,
+                            emailDrive: _googleAuth.sessaoAtual.emailUsuario,
+                            statusSync: _statusSync,
+                            onGerenciarGoogleDrive: _gerenciarGoogleDrive,
+                            resolverNomeAnotacao: _resolverNomeChave,
                             onRetomarAula: _retomarUltimaAula,
                             onAbrirUltimaPasta: _retomarUltimaPasta,
                             onSelecionarCurso: _carregarPasta,
@@ -976,14 +1647,17 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
                               SidebarHub(
                                 meusCursos: _meusCursos,
                                 estatisticasCursos: _estatisticasCursos,
+                                vinculosDrive: _vinculosDrive,
                                 arvore: arvore,
                                 caminhoPastaAtual: _caminhoPastaAtual,
                                 anotacoesGlobais: _anotacoesGlobais,
                                 onAdicionarCurso: _adicionarNovoCurso,
                                 onRemoverCurso: _removerCurso,
                                 onReapontarCurso: _reapontarPastaCurso,
+                                onVincularCursoDrive: _vincularCursoAoDrive,
                                 onSelecionarPasta: _carregarPasta,
                                 onAbrirAnotacao: _abrirPainelAnotacao,
+                                resolverNomeAnotacao: _resolverNomeChave,
                                 onAbrirDiretorioManual: _abrirDiretorio,
                                 onIrParaHome: _irParaHome,
                               ),
@@ -1015,13 +1689,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
                                                           color: _podeVoltar ? Colors.white70 : Colors.white24,
                                                         ),
                                                         tooltip: _podeVoltar ? 'Voltar nível' : 'Você está na raiz',
-                                                        onPressed: _podeVoltar
-                                                            ? () {
-                                                                final pastaPai =
-                                                                    Directory(_caminhoPastaAtual!).parent.path;
-                                                                _carregarPasta(pastaPai);
-                                                              }
-                                                            : null,
+                                                        onPressed: _podeVoltar ? _voltarNivel : null,
                                                         style: IconButton.styleFrom(
                                                           backgroundColor: Colors.white.withValues(alpha: 0.06),
                                                         ),
@@ -1240,26 +1908,27 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
                                                       padding: const EdgeInsets.symmetric(horizontal: 32.0),
                                                       itemCount: listaExibicao.length,
                                                       itemBuilder: (context, index) {
-                                                        final arquivo = listaExibicao[index];
-                                                        final caminhoNorm =
-                                                            ExploradorService.normalizarCaminho(arquivo.path);
-                                                        final nomeArquivoCompleto =
-                                                            ExploradorService.nomeDoCaminho(caminhoNorm);
-                                                        final isPasta = arquivo is Directory;
+                                                        final item = listaExibicao[index];
+                                                        final caminhoNorm = item.chave;
+                                                        final chaveProg = item.chaveProgresso;
+                                                        final nomeArquivoCompleto = item.nome;
+                                                        final isPasta = item.isPasta;
 
                                                         double progressoReal = 0.0;
                                                         bool concluidoReal = false;
                                                         ProgressoArquivo registroArquivo = ProgressoArquivo.zerado;
 
                                                         if (isPasta) {
-                                                          final statsFilha =
-                                                              _explorador.obterEstatisticaEmCache(caminhoNorm) ??
-                                                                  EstatisticasProgresso.vazia;
+                                                          final statsFilha = (item.eDoDrive
+                                                                  ? _googleDrive.obterEstatisticaEmCache(caminhoNorm)
+                                                                  : _explorador.obterEstatisticaEmCache(caminhoNorm)) ??
+                                                              EstatisticasProgresso.vazia;
                                                           progressoReal = statsFilha.progressoMedio;
                                                           concluidoReal = statsFilha.concluido;
                                                         } else {
                                                           registroArquivo =
-                                                              _progressoGlobal[caminhoNorm] ??
+                                                              _progressoGlobal[chaveProg] ??
+                                                                  _progressoGlobal[caminhoNorm] ??
                                                                   ProgressoArquivo.zerado;
                                                           progressoReal = registroArquivo.progresso;
                                                           concluidoReal = registroArquivo.concluido;
@@ -1278,10 +1947,14 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
                                                           progresso: progressoReal,
                                                           concluido: concluidoReal,
                                                           temAnotacao:
-                                                              _anotacoesGlobais.containsKey(caminhoNorm),
+                                                              _anotacoesGlobais.containsKey(chaveProg) ||
+                                                                  _anotacoesGlobais.containsKey(caminhoNorm),
                                                           onTap: isPasta
                                                               ? () => _carregarPasta(caminhoNorm)
-                                                              : () => _abrirAulaPadrao(caminhoNorm),
+                                                              : () => _abrirAulaPadrao(
+                                                                    caminhoNorm,
+                                                                    nomeArquivo: nomeArquivoCompleto,
+                                                                  ),
                                                           onAbrirExterno: (!isPasta &&
                                                                   ExploradorService.eVideo(nomeArquivoCompleto))
                                                               ? () => _abrirArquivoNoSistema(caminhoNorm)
@@ -1289,14 +1962,14 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
                                                           onEditProgresso: isPasta
                                                               ? null
                                                               : () => _abrirPainelProgresso(
-                                                                    caminhoNorm,
+                                                                    chaveProg,
                                                                     nomeArquivoCompleto,
                                                                     registroArquivo,
                                                                   ),
                                                           onToggleConcluido: isPasta
                                                               ? null
                                                               : () => _atualizarProgresso(
-                                                                    caminhoNorm,
+                                                                    chaveProg,
                                                                     ProgressoArquivo(
                                                                       progresso: concluidoReal ? 0.0 : 1.0,
                                                                       concluido: !concluidoReal,
@@ -1312,7 +1985,7 @@ class _LayoutPrincipalState extends State<LayoutPrincipal> {
                                                           onEditAnotacao: isPasta
                                                               ? null
                                                               : () => _abrirPainelAnotacao(
-                                                                    caminhoNorm,
+                                                                    chaveProg,
                                                                     nomeArquivoCompleto,
                                                                   ),
                                                         );

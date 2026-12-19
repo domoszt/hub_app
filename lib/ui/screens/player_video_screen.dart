@@ -8,8 +8,10 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../../models/item_explorador.dart';
 import '../../models/progresso_arquivo.dart';
 import '../../services/explorador_service.dart';
+import '../../services/google_drive_service.dart';
 
 /// Tela do Player Embutido Híbrido do HUB App (`media_kit` / `libmpv`).
 /// Layout estilo YouTube: vídeo ocupa 100% da tela de ponta a ponta e os
@@ -30,6 +32,9 @@ class PlayerVideoScreen extends StatefulWidget {
   }) onAbrirAnotacao;
   final ValueChanged<String> onAbrirExterno;
   final ValueChanged<String> onAulaTrocada;
+  final GoogleDriveService? googleDriveService;
+  final String Function(String chave)? resolverNomeArquivo;
+  final String Function(String chave)? resolverChaveProgresso;
 
   const PlayerVideoScreen({
     super.key,
@@ -43,6 +48,9 @@ class PlayerVideoScreen extends StatefulWidget {
     required this.onAbrirAnotacao,
     required this.onAbrirExterno,
     required this.onAulaTrocada,
+    this.googleDriveService,
+    this.resolverNomeArquivo,
+    this.resolverChaveProgresso,
   });
 
   @override
@@ -80,7 +88,19 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
   bool _salvandoNoFechamento = false;
 
   String get _caminhoAtual => widget.playlistCaminhos[_indiceAtual];
-  String get _nomeArquivoAtual => ExploradorService.nomeDoCaminho(_caminhoAtual);
+  String get _chaveProgressoAtual =>
+      widget.resolverChaveProgresso?.call(_caminhoAtual) ?? _caminhoAtual;
+  bool get _eVideoDrive => eArquivoDrive(_caminhoAtual);
+  String get _nomeArquivoAtual {
+    if (widget.resolverNomeArquivo != null) {
+      return widget.resolverNomeArquivo!(_caminhoAtual);
+    }
+    if (_eVideoDrive) {
+      return widget.googleDriveService?.obterNomeEmCache(_caminhoAtual) ??
+          'Vídeo do Google Drive';
+    }
+    return ExploradorService.nomeDoCaminho(_caminhoAtual);
+  }
   String get _tituloAtual => ExploradorService.limparExtensao(_nomeArquivoAtual);
   bool get _temAnterior => _indiceAtual > 0;
   bool get _temProxima => _indiceAtual < widget.playlistCaminhos.length - 1;
@@ -100,10 +120,12 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
     );
     _videoController = VideoController(
       _player,
-      configuration: const VideoControllerConfiguration(
-        enableHardwareAcceleration: false,
-        hwdec: 'no',
-      ),
+      configuration: Platform.isWindows
+          ? const VideoControllerConfiguration(
+              enableHardwareAcceleration: false,
+              hwdec: 'no',
+            )
+          : const VideoControllerConfiguration(),
     );
 
     _subscriptions.addAll([
@@ -237,7 +259,10 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
     if (novoIndice < 0 || novoIndice >= widget.playlistCaminhos.length) return;
 
     final caminho = widget.playlistCaminhos[novoIndice];
-    final salvo = _progressoLocal[caminho] ?? ProgressoArquivo.zerado;
+    final chaveProg = widget.resolverChaveProgresso?.call(caminho) ?? caminho;
+    final salvo = _progressoLocal[chaveProg] ??
+        _progressoLocal[caminho] ??
+        ProgressoArquivo.zerado;
 
     setState(() {
       _indiceAtual = novoIndice;
@@ -251,19 +276,49 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
           : null;
     });
 
-    if (!await File(caminho).exists()) {
-      if (mounted) {
-        setState(() {
-          _carregandoVideo = false;
-          _erroReproducao = 'Arquivo não encontrado no disco:\n$caminho';
-        });
+    Media mediaParaAbrir;
+    if (eArquivoDrive(caminho)) {
+      final drive = widget.googleDriveService;
+      if (drive == null) {
+        if (mounted) {
+          setState(() {
+            _carregandoVideo = false;
+            _erroReproducao = 'Serviço do Google Drive indisponível para streaming.';
+          });
+        }
+        return;
       }
-      return;
+      try {
+        final streaming = await drive.obterMidiaStreaming(caminho);
+        mediaParaAbrir = Media(streaming.url, httpHeaders: streaming.headers);
+      } catch (e) {
+        debugPrint('Erro ao obter URL de streaming do Drive: $e');
+        if (mounted) {
+          setState(() {
+            _carregandoVideo = false;
+            _erroReproducao =
+                'Não foi possível iniciar o streaming do Google Drive.\nVerifique sua conexão ou reconecte sua conta.\n\n$e';
+          });
+        }
+        return;
+      }
+      if (!mounted) return;
+    } else {
+      if (!await File(caminho).exists()) {
+        if (mounted) {
+          setState(() {
+            _carregandoVideo = false;
+            _erroReproducao = 'Arquivo não encontrado no disco:\n$caminho';
+          });
+        }
+        return;
+      }
+      mediaParaAbrir = Media(caminho);
     }
 
     widget.onAulaTrocada(caminho);
     try {
-      await _player.open(Media(caminho), play: true);
+      await _player.open(mediaParaAbrir, play: true);
       await _player.setRate(_velocidadeAtual);
     } catch (e) {
       debugPrint('Erro ao abrir mídia: $e');
@@ -295,11 +350,13 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
       duracaoSegundos: durSeg,
     );
 
-    final atual = _progressoLocal[_caminhoAtual];
+    final chaveProg = _chaveProgressoAtual;
+    final atual = _progressoLocal[chaveProg];
     if (atual == novo) return;
 
-    _progressoLocal[_caminhoAtual] = novo;
-    widget.onProgressoAtualizado(_caminhoAtual, novo);
+    final comTs = novo.comTimestamp();
+    _progressoLocal[chaveProg] = comTs;
+    widget.onProgressoAtualizado(chaveProg, comTs);
   }
 
   Future<void> _trocarParaIndice(int novoIndice) async {
@@ -455,7 +512,7 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
                   onPressed: () async {
                     _timerOcultarControles?.cancel();
                     await widget.onAbrirAnotacao(
-                      _caminhoAtual,
+                      _chaveProgressoAtual,
                       _nomeArquivoAtual,
                       posicaoAtualVideo: _posicao,
                       onPularParaTempo: (tempo) {
@@ -487,13 +544,15 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
                 ),
                 const SizedBox(width: 8),
                 Tooltip(
-                  message: 'Abrir no player externo',
+                  message: _eVideoDrive
+                      ? 'Abrir no navegador (Google Drive)'
+                      : 'Abrir no player externo',
                   child: OutlinedButton.icon(
                     onPressed: _abrirNoExterno,
                     icon: const Icon(Icons.open_in_new_rounded, size: 15, color: Colors.white),
-                    label: const Text(
-                      'Player externo',
-                      style: TextStyle(color: Colors.white, fontSize: 12.5),
+                    label: Text(
+                      _eVideoDrive ? 'Abrir no navegador' : 'Player externo',
+                      style: const TextStyle(color: Colors.white, fontSize: 12.5),
                     ),
                     style: OutlinedButton.styleFrom(
                       backgroundColor: Colors.black.withValues(alpha: 0.35),
@@ -692,10 +751,12 @@ class _PlayerVideoScreenState extends State<PlayerVideoScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final registroAtual = _progressoLocal[_caminhoAtual] ?? ProgressoArquivo.zerado;
+    final registroAtual = _progressoLocal[_chaveProgressoAtual] ??
+        _progressoLocal[_caminhoAtual] ??
+        ProgressoArquivo.zerado;
     final sliderMax = _duracao.inSeconds > 0 ? _duracao.inSeconds.toDouble() : 1.0;
     final sliderVal = _posicao.inSeconds.toDouble().clamp(0.0, sliderMax);
-    final temNota = widget.temAnotacao(_caminhoAtual);
+    final temNota = widget.temAnotacao(_chaveProgressoAtual);
     final mostrarOverlay = _controlesVisiveis || !_reproduzindo || _erroReproducao != null;
 
     return PopScope(

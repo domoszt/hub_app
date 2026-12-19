@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../../models/item_explorador.dart';
 import '../../models/preferencias_listagem.dart';
 import '../../models/progresso_arquivo.dart';
 import '../../services/explorador_service.dart';
@@ -8,14 +9,17 @@ import '../../services/explorador_service.dart';
 class SidebarHub extends StatelessWidget {
   final Map<String, String> meusCursos;
   final Map<String, EstatisticasProgresso> estatisticasCursos;
+  final Map<String, String> vinculosDrive;
   final List<NoArvore> arvore;
   final String? caminhoPastaAtual;
   final Map<String, String> anotacoesGlobais;
   final VoidCallback onAdicionarCurso;
   final ValueChanged<String> onRemoverCurso;
   final ValueChanged<String>? onReapontarCurso;
+  final ValueChanged<String>? onVincularCursoDrive;
   final ValueChanged<String> onSelecionarPasta;
   final void Function(String caminho, String nomeArquivo) onAbrirAnotacao;
+  final String Function(String chave)? resolverNomeAnotacao;
   final VoidCallback onAbrirDiretorioManual;
   final VoidCallback? onIrParaHome;
 
@@ -23,14 +27,17 @@ class SidebarHub extends StatelessWidget {
     super.key,
     required this.meusCursos,
     this.estatisticasCursos = const {},
+    this.vinculosDrive = const {},
     required this.arvore,
     required this.caminhoPastaAtual,
     required this.anotacoesGlobais,
     required this.onAdicionarCurso,
     required this.onRemoverCurso,
     this.onReapontarCurso,
+    this.onVincularCursoDrive,
     required this.onSelecionarPasta,
     required this.onAbrirAnotacao,
+    this.resolverNomeAnotacao,
     required this.onAbrirDiretorioManual,
     this.onIrParaHome,
   });
@@ -132,8 +139,13 @@ class SidebarHub extends StatelessWidget {
                     final caminho = meusCursos.keys.elementAt(index);
                     final nome = meusCursos[caminho]!;
                     final statsCurso = estatisticasCursos[caminho];
+                    final bool eDrive = ePastaDrive(caminho);
+                    final bool vinculado = !eDrive && vinculosDrive.containsKey(caminho);
                     final bool isAtivo = caminhoPastaAtual != null &&
-                        ExploradorService.estaDentroDaRaiz(caminhoPastaAtual!, caminho);
+                        (eDrive
+                            ? (caminhoPastaAtual == caminho ||
+                                (arvore.isNotEmpty && arvore.first.caminho == caminho))
+                            : ExploradorService.estaDentroDaRaiz(caminhoPastaAtual!, caminho));
 
                     return InkWell(
                       onTap: () => onSelecionarPasta(caminho),
@@ -153,7 +165,11 @@ class SidebarHub extends StatelessWidget {
                         child: Row(
                           children: [
                             Icon(
-                              Icons.bookmark_rounded,
+                              eDrive
+                                  ? Icons.cloud_rounded
+                                  : (vinculado
+                                      ? Icons.cloud_sync_rounded
+                                      : Icons.bookmark_rounded),
                               color: (statsCurso?.concluido ?? false)
                                   ? Colors.green
                                   : (isAtivo
@@ -188,7 +204,27 @@ class SidebarHub extends StatelessWidget {
                               ),
                             ],
                             const SizedBox(width: 2),
-                            if (onReapontarCurso != null)
+                            if (!eDrive && onVincularCursoDrive != null)
+                              Tooltip(
+                                message: vinculado
+                                    ? 'Vinculado ao Google Drive (clique para alterar)'
+                                    : 'Vincular pasta local ao Google Drive (sync)',
+                                child: InkWell(
+                                  onTap: () => onVincularCursoDrive!(caminho),
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(4.0),
+                                    child: Icon(
+                                      vinculado
+                                          ? Icons.cloud_done_rounded
+                                          : Icons.cloud_upload_outlined,
+                                      size: 14,
+                                      color: vinculado ? Colors.green : Colors.white54,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (!eDrive && onReapontarCurso != null)
                               Tooltip(
                                 message: 'Alterar pasta do curso',
                                 child: InkWell(
@@ -341,7 +377,8 @@ class SidebarHub extends StatelessWidget {
                         );
                         final textoAnotacao = anotacoesGlobais[chaveAnotacao]!;
                         final nomeArquivoAnotacao =
-                            ExploradorService.nomeDoCaminho(chaveAnotacao);
+                            resolverNomeAnotacao?.call(chaveAnotacao) ??
+                                ExploradorService.nomeDoCaminho(chaveAnotacao);
 
                         return InkWell(
                           onTap: () => onAbrirAnotacao(chaveAnotacao, nomeArquivoAnotacao),

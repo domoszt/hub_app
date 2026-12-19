@@ -4,8 +4,15 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:hub_app/main.dart';
+import 'package:hub_app/models/item_explorador.dart';
+import 'package:hub_app/services/armazenamento_service.dart';
 import 'package:hub_app/services/explorador_service.dart';
+import 'package:hub_app/services/google_auth_service.dart';
+import 'package:hub_app/services/google_drive_service.dart';
+import 'package:hub_app/services/sync_service.dart';
 import 'package:hub_app/ui/screens/layout_principal.dart';
 import 'package:hub_app/ui/widgets/dialogos_hub.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -487,6 +494,198 @@ void main() {
 
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
+    });
+
+    testWidgets('CA-05: não trava na inicialização se hub_estado.json tiver gdrive:// desconectado',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      File('${fakeDocs.path}${Platform.pathSeparator}hub_estado.json').writeAsStringSync(
+        jsonEncode({
+          'ultimaPastaAberta': 'gdrive://folder/pasta_antiga',
+          'ultimaAulaAberta': 'gdrive://file/aula_antiga',
+          'velocidadeReproducao': 1.0,
+        }),
+      );
+
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(useMaterial3: true),
+            home: LayoutPrincipal(
+              armazenamentoService: ArmazenamentoService(
+                obterDiretorioBase: () async => fakeDocs,
+              ),
+              googleAuthService: GoogleAuthService(
+                obterDiretorioBase: () async => fakeDocs,
+              ),
+            ),
+          ),
+        );
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettle();
+
+      // Abre normalmente na tela inicial sem crash
+      expect(find.text('Bem-vindo ao seu HUB de Estudos'), findsOneWidget);
+    });
+
+    testWidgets('CA-02/CA-03: curso do Google Drive sincroniza, exibe progresso, navega e volta nível',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      File('${fakeDocs.path}${Platform.pathSeparator}hub_gdrive_auth.json').writeAsStringSync(
+        jsonEncode({
+          'clientId': 'cid',
+          'clientSecret': 'csec',
+          'accessToken': 'tok_ui',
+          'refreshToken': 'ref_ui',
+          'expiresAt': DateTime.now().toUtc().add(const Duration(hours: 1)).toIso8601String(),
+          'emailUsuario': 'aluno.drive@gmail.com',
+        }),
+      );
+
+      final mockHttp = MockClient((req) async {
+        // SyncService (appDataFolder) entrega curso + progresso vindo de outro dispositivo
+        if (req.method == 'GET' && req.url.queryParameters['spaces'] == 'appDataFolder') {
+          return http.Response(
+            jsonEncode({
+              'files': [
+                {'id': 'sync_ui_1', 'name': 'hub_app_sync_v2.json'},
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.method == 'GET' && req.url.path.endsWith('/sync_ui_1')) {
+          return http.Response(
+            jsonEncode({
+              'versao': 2,
+              'cursosDrive': {
+                criarChavePastaDrive('curso_cloud'): 'Curso Nuvem',
+              },
+              'progresso': {
+                'sync://curso_cloud/01 Introducao.mp4': {
+                  'progresso': 1.0,
+                  'concluido': true,
+                  'atualizadoEmMs': 5000,
+                },
+              },
+              'anotacoes': {},
+              'velocidadeReproducao': 1.0,
+            }),
+            200,
+          );
+        }
+        if (req.method == 'PATCH' && req.url.path.endsWith('/sync_ui_1')) {
+          return http.Response(jsonEncode({'id': 'sync_ui_1'}), 200);
+        }
+
+        final q = req.url.queryParameters['q'] ?? '';
+        if (q.contains("'curso_cloud' in parents")) {
+          return http.Response(
+            jsonEncode({
+              'files': [
+                {
+                  'id': 'sub_m1',
+                  'name': 'Modulo 01',
+                  'mimeType': 'application/vnd.google-apps.folder',
+                  'modifiedTime': '2026-01-10T10:00:00Z',
+                },
+                {
+                  'id': 'vid_intro',
+                  'name': '01 Introducao.mp4',
+                  'mimeType': 'video/mp4',
+                  'modifiedTime': '2026-01-11T10:00:00Z',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (q.contains("'sub_m1' in parents")) {
+          return http.Response(
+            jsonEncode({
+              'files': [
+                {
+                  'id': 'pdf_apostila',
+                  'name': 'Apostila 01.pdf',
+                  'mimeType': 'application/pdf',
+                  'modifiedTime': '2026-01-12T10:00:00Z',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'files': []}), 200);
+      });
+
+      final armazenamento = ArmazenamentoService(
+        obterDiretorioBase: () async => fakeDocs,
+      );
+      final auth = GoogleAuthService(
+        httpClient: mockHttp,
+        obterDiretorioBase: () async => fakeDocs,
+      );
+      final drive = GoogleDriveService(authService: auth, httpClient: mockHttp);
+      final sync = SyncService(authService: auth, httpClient: mockHttp);
+
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(useMaterial3: true),
+            home: LayoutPrincipal(
+              armazenamentoService: armazenamento,
+              googleAuthService: auth,
+              googleDriveService: drive,
+              syncService: sync,
+            ),
+          ),
+        );
+        await Future.delayed(const Duration(milliseconds: 600));
+      });
+      await tester.pumpAndSettle();
+
+      // Curso veio sincronizado da nuvem e já exibe 50%
+      expect(find.text('Curso Nuvem'), findsOneWidget);
+      expect(find.text('Drive'), findsOneWidget);
+      expect(find.text('50%'), findsOneWidget);
+
+      // Entra no curso do Drive
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Curso Nuvem'));
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('Modulo 01'), findsOneWidget);
+      expect(find.text('01 Introducao'), findsOneWidget);
+      expect(find.text('1 de 2 aulas'), findsOneWidget);
+
+      // Entra na subpasta Modulo 01
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Modulo 01'));
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('Apostila 01'), findsWidgets);
+
+      // Volta nível usando o botão Voltar
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('Voltar nível'));
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('01 Introducao'), findsOneWidget);
     });
   });
 }

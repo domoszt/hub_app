@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../models/item_explorador.dart';
 import '../models/preferencias_listagem.dart';
 import '../models/progresso_arquivo.dart';
 
@@ -28,11 +29,30 @@ class ExploradorService {
 
   final Map<String, EstatisticasProgresso> _cacheEstatisticas = {};
 
-  /// Normaliza caminho usando `package:path`, preservando raízes como `D:\`.
+  /// Normaliza caminho usando `package:path`, preservando raízes como `D:\`
+  /// e chaves virtuais (`gdrive://...` e `sync://...`).
   static String normalizarCaminho(String caminho) {
     final limpo = caminho.trim();
-    if (limpo.isEmpty) return limpo;
+    if (limpo.isEmpty || eChaveVirtual(limpo)) return limpo;
     return p.normalize(limpo);
+  }
+
+  /// Se [caminhoLocal] pertencer a algum curso local vinculado a uma pasta do Google Drive,
+  /// retorna a chave canônica `sync://<driveFolderId>/<caminhoRelativo>`. Caso contrário, `null`.
+  static String? resolverChaveSyncLocal(
+    String caminhoLocal,
+    Map<String, String> vinculosDrive,
+  ) {
+    if (vinculosDrive.isEmpty || eChaveVirtual(caminhoLocal)) return null;
+    final norm = normalizarCaminho(caminhoLocal);
+    for (final entry in vinculosDrive.entries) {
+      final raizLocal = normalizarCaminho(entry.key);
+      if (estaDentroDaRaiz(norm, raizLocal) && !p.equals(norm, raizLocal)) {
+        final relativo = p.relative(norm, from: raizLocal);
+        return criarChaveSyncRelativa(entry.value, relativo);
+      }
+    }
+    return null;
   }
 
   /// Retorna o nome exibível do diretório/arquivo, preservando raízes como `D:\`.
@@ -269,6 +289,94 @@ class ExploradorService {
     }).toList();
   }
 
+  /// Ordena itens unificados (locais ou do Google Drive) em memória.
+  List<ItemExplorador> ordenarItens(
+    List<ItemExplorador> itens, {
+    required CriterioOrdenacao criterio,
+    required bool crescente,
+  }) {
+    final copia = List<ItemExplorador>.from(itens);
+    copia.sort((a, b) {
+      if (a.isPasta && !b.isPasta) return -1;
+      if (!a.isPasta && b.isPasta) return 1;
+
+      int comparacao = 0;
+      if (criterio == CriterioOrdenacao.nome) {
+        comparacao = comparacaoNatural(a.nome.toLowerCase(), b.nome.toLowerCase());
+      } else {
+        comparacao = a.dataModificacao.compareTo(b.dataModificacao);
+      }
+      return crescente ? comparacao : -comparacao;
+    });
+    return copia;
+  }
+
+  /// Filtra itens unificados (locais ou do Google Drive) por tipo, status e termo de busca.
+  List<ItemExplorador> filtrarItens(
+    List<ItemExplorador> itens,
+    FiltroTipo filtroTipo, {
+    FiltroStatus filtroStatus = FiltroStatus.todos,
+    String termoBusca = '',
+    Map<String, ProgressoArquivo> progressoGlobal = const {},
+    EstatisticasProgresso? Function(String chavePasta)? obterEstatisticaPasta,
+  }) {
+    final termo = termoBusca.trim().toLowerCase();
+
+    return itens.where((item) {
+      if (termo.isNotEmpty) {
+        final nomeComparavel =
+            (item.isPasta ? item.nome : limparExtensao(item.nome)).toLowerCase();
+        if (!nomeComparavel.contains(termo)) return false;
+      }
+
+      if (!item.isPasta && filtroTipo != FiltroTipo.todos) {
+        if (filtroTipo == FiltroTipo.videos && !eVideo(item.nome)) return false;
+        if (filtroTipo == FiltroTipo.textos && !eTexto(item.nome)) return false;
+      }
+
+      if (filtroStatus != FiltroStatus.todos) {
+        if (item.isPasta) {
+          final stats = obterEstatisticaPasta?.call(item.chave) ??
+              obterEstatisticaEmCache(item.chave);
+          if (stats != null && stats.temArquivos) {
+            switch (filtroStatus) {
+              case FiltroStatus.naoAssistidas:
+                if (stats.concluido) return false;
+                break;
+              case FiltroStatus.emAndamento:
+                if (stats.progressoMedio <= 0.0 || stats.concluido) return false;
+                break;
+              case FiltroStatus.concluidas:
+                if (!stats.concluido) return false;
+                break;
+              case FiltroStatus.todos:
+                break;
+            }
+          }
+        } else {
+          final reg = progressoGlobal[item.chaveProgresso] ??
+              progressoGlobal[item.chave] ??
+              ProgressoArquivo.zerado;
+          switch (filtroStatus) {
+            case FiltroStatus.naoAssistidas:
+              if (reg.concluido) return false;
+              break;
+            case FiltroStatus.emAndamento:
+              if (reg.progresso <= 0.0 || reg.concluido) return false;
+              break;
+            case FiltroStatus.concluidas:
+              if (!reg.concluido) return false;
+              break;
+            case FiltroStatus.todos:
+              break;
+          }
+        }
+      }
+
+      return true;
+    }).toList();
+  }
+
   /// Lista recursivamente todos os caminhos normalizados de arquivos de estudo dentro de uma pasta.
   Future<List<String>> listarArquivosDeEstudoRecursivo(String caminhoPasta) async {
     final norm = normalizarCaminho(caminhoPasta);
@@ -311,8 +419,9 @@ class ExploradorService {
   /// considerando apenas arquivos de estudo (vídeos e textos), com cache e `followLinks: false`.
   Future<EstatisticasProgresso> calcularEstatisticasRecursivas(
     String caminhoPasta,
-    Map<String, ProgressoArquivo> progressoGlobal,
-  ) async {
+    Map<String, ProgressoArquivo> progressoGlobal, {
+    Map<String, String> vinculosDrive = const {},
+  }) async {
     final norm = normalizarCaminho(caminhoPasta);
     final cached = _cacheEstatisticas[norm];
     if (cached != null) return cached;
@@ -332,7 +441,9 @@ class ExploradorService {
             if (!eArquivoDeEstudo(nome)) continue;
             totalArquivos++;
             final chave = normalizarCaminho(entidade.path);
-            final registro = progressoGlobal[chave];
+            final chaveSync = resolverChaveSyncLocal(chave, vinculosDrive);
+            final registro = (chaveSync != null ? progressoGlobal[chaveSync] : null) ??
+                progressoGlobal[chave];
             if (registro != null) {
               somaProgresso += registro.progresso;
               if (registro.concluido) {
@@ -343,6 +454,7 @@ class ExploradorService {
             final statsFilho = await calcularEstatisticasRecursivas(
               entidade.path,
               progressoGlobal,
+              vinculosDrive: vinculosDrive,
             );
             totalArquivos += statsFilho.totalArquivos;
             arquivosConcluidos += statsFilho.arquivosConcluidos;

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../../models/item_explorador.dart';
 import '../../models/progresso_arquivo.dart';
 import '../../services/explorador_service.dart';
+import '../../services/sync_service.dart';
 
 /// Landing Page / Tela de Boas-Vindas do HUB App ("Ritual de Estudo").
 /// Exibe experiência acolhedora tanto para o 1º uso quanto para usuários recorrentes,
@@ -15,7 +17,14 @@ class TelaBoasVindas extends StatelessWidget {
   final String? nomeUltimoCursoOuPasta;
   final EstatisticasProgresso? estatisticasUltimaPasta;
   final String? ultimaAulaValida;
+  final String? nomeUltimaAula;
   final ProgressoArquivo? progressoUltimaAula;
+  final Map<String, String> vinculosDrive;
+  final bool driveConectado;
+  final String? emailDrive;
+  final StatusSync statusSync;
+  final VoidCallback? onGerenciarGoogleDrive;
+  final String Function(String chave)? resolverNomeAnotacao;
   final VoidCallback onRetomarAula;
   final VoidCallback onAbrirUltimaPasta;
   final ValueChanged<String> onSelecionarCurso;
@@ -32,7 +41,14 @@ class TelaBoasVindas extends StatelessWidget {
     required this.nomeUltimoCursoOuPasta,
     required this.estatisticasUltimaPasta,
     required this.ultimaAulaValida,
+    this.nomeUltimaAula,
     required this.progressoUltimaAula,
+    this.vinculosDrive = const {},
+    this.driveConectado = false,
+    this.emailDrive,
+    this.statusSync = StatusSync.desconectado,
+    this.onGerenciarGoogleDrive,
+    this.resolverNomeAnotacao,
     required this.onRetomarAula,
     required this.onAbrirUltimaPasta,
     required this.onSelecionarCurso,
@@ -162,6 +178,28 @@ class TelaBoasVindas extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (onGerenciarGoogleDrive != null)
+                    OutlinedButton.icon(
+                      onPressed: onGerenciarGoogleDrive,
+                      icon: Icon(
+                        driveConectado ? Icons.cloud_done_rounded : Icons.cloud_outlined,
+                        size: 18,
+                        color: driveConectado ? Colors.green : Colors.blueAccent,
+                      ),
+                      label: Text(driveConectado ? 'Conta Google' : 'Conectar Google'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: driveConectado ? Colors.green : Colors.white70,
+                        side: BorderSide(
+                          color: driveConectado
+                              ? Colors.green.withValues(alpha: 0.35)
+                              : Colors.white.withValues(alpha: 0.16),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 15),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 44),
@@ -233,18 +271,27 @@ class TelaBoasVindas extends StatelessWidget {
                       ),
                     ],
                   ),
-                  OutlinedButton.icon(
-                    onPressed: onAdicionarCurso,
-                    icon: const Icon(Icons.add_rounded, size: 16),
-                    label: const Text('Novo curso'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white70,
-                      side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (onGerenciarGoogleDrive != null) ...[
+                        _buildBotaoContaSync(),
+                        const SizedBox(width: 8),
+                      ],
+                      OutlinedButton.icon(
+                        onPressed: onAdicionarCurso,
+                        icon: const Icon(Icons.add_rounded, size: 16),
+                        label: const Text('Novo curso'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white70,
+                          side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ],
               ),
@@ -511,6 +558,8 @@ class TelaBoasVindas extends StatelessWidget {
                 child: _CardCursoHome(
                   nome: entry.value,
                   estatisticas: estatisticasCursos[entry.key],
+                  eDrive: ePastaDrive(entry.key),
+                  vinculadoDrive: vinculosDrive.containsKey(entry.key),
                   onTap: () => onSelecionarCurso(entry.key),
                 ),
               ),
@@ -524,8 +573,56 @@ class TelaBoasVindas extends StatelessWidget {
     );
   }
 
+  Widget _buildBotaoContaSync() {
+    final sincronizando = statusSync == StatusSync.sincronizando;
+    final erroSync = statusSync == StatusSync.erro;
+    final cor = !driveConectado
+        ? Colors.white70
+        : (erroSync ? Colors.amber : (sincronizando ? Colors.blueAccent : Colors.green));
+    final texto = !driveConectado
+        ? 'Conectar Google'
+        : (sincronizando ? 'Sincronizando...' : (erroSync ? 'Sync offline' : 'Drive'));
+    final tooltip = !driveConectado
+        ? 'Conectar conta Google (Drive + Sync)'
+        : 'Google Drive conectado${emailDrive != null ? ' ($emailDrive)' : ''}';
+
+    return Tooltip(
+      message: tooltip,
+      child: OutlinedButton.icon(
+        onPressed: onGerenciarGoogleDrive,
+        icon: sincronizando
+            ? const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Icon(
+                driveConectado
+                    ? (erroSync ? Icons.cloud_off_rounded : Icons.cloud_done_rounded)
+                    : Icons.cloud_outlined,
+                size: 16,
+                color: cor,
+              ),
+        label: Text(texto),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: cor,
+          side: BorderSide(
+            color: driveConectado
+                ? cor.withValues(alpha: 0.35)
+                : Colors.white.withValues(alpha: 0.14),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildFaixaUltimaAnotacao(MapEntry<String, String> entry) {
-    final nomeArquivo = ExploradorService.nomeDoCaminho(entry.key);
+    final nomeArquivo = resolverNomeAnotacao?.call(entry.key) ??
+        ExploradorService.nomeDoCaminho(entry.key);
     final titulo = ExploradorService.limparExtensao(nomeArquivo);
     return Material(
       color: Colors.amber.withValues(alpha: 0.06),
@@ -618,11 +715,15 @@ class _PilarDiscreto extends StatelessWidget {
 class _CardCursoHome extends StatefulWidget {
   final String nome;
   final EstatisticasProgresso? estatisticas;
+  final bool eDrive;
+  final bool vinculadoDrive;
   final VoidCallback onTap;
 
   const _CardCursoHome({
     required this.nome,
     required this.estatisticas,
+    this.eDrive = false,
+    this.vinculadoDrive = false,
     required this.onTap,
   });
 
@@ -664,7 +765,13 @@ class _CardCursoHomeState extends State<_CardCursoHome> {
               Row(
                 children: [
                   Icon(
-                    concluido ? Icons.check_circle_rounded : Icons.bookmark_rounded,
+                    concluido
+                        ? Icons.check_circle_rounded
+                        : (widget.eDrive
+                            ? Icons.cloud_rounded
+                            : (widget.vinculadoDrive
+                                ? Icons.cloud_sync_rounded
+                                : Icons.bookmark_rounded)),
                     color: concluido ? Colors.green : Colors.blueAccent,
                     size: 18,
                   ),

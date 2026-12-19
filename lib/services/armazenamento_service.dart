@@ -157,4 +157,71 @@ class ArmazenamentoService {
       return false;
     }
   }
+
+  /// Vínculos entre cursos locais e pastas equivalentes no Google Drive
+  /// (`{ "<caminhoLocal>": "gdrive://folder/<id>" }`).
+  Future<Map<String, String>> carregarVinculos() async {
+    try {
+      final file = await _arquivo('hub_vinculos.json');
+      if (!await file.exists()) return {};
+      final contents = await file.readAsString();
+      if (contents.isEmpty) return {};
+      final decoded = jsonDecode(contents);
+      if (decoded is! Map) return {};
+      final mapa = <String, String>{};
+      decoded.forEach((k, v) {
+        if (k is String && v is String) {
+          mapa[ExploradorService.normalizarCaminho(k)] = v.trim();
+        }
+      });
+      return mapa;
+    } catch (e) {
+      debugPrint('Erro ao carregar vínculos Drive: $e');
+      return {};
+    }
+  }
+
+  Future<bool> salvarVinculos(Map<String, String> vinculos) async {
+    try {
+      final file = await _arquivo('hub_vinculos.json');
+      await file.writeAsString(jsonEncode(vinculos));
+      return true;
+    } catch (e) {
+      debugPrint('Erro ao salvar vínculos Drive: $e');
+      return false;
+    }
+  }
+
+  /// Timestamps (`atualizadoEmMs`) das anotações para resolução de conflitos no sync em nuvem.
+  Future<Map<String, int>> carregarTimestampsAnotacoes() async {
+    try {
+      final file = await _arquivo('hub_anotacoes_meta.json');
+      if (!await file.exists()) return {};
+      final contents = await file.readAsString();
+      if (contents.isEmpty) return {};
+      final decoded = jsonDecode(contents);
+      if (decoded is! Map) return {};
+      final mapa = <String, int>{};
+      decoded.forEach((k, v) {
+        if (k is String && v is num) {
+          mapa[ExploradorService.normalizarCaminho(k)] = v.toInt();
+        }
+      });
+      return mapa;
+    } catch (e) {
+      debugPrint('Erro ao carregar metadados de anotações: $e');
+      return {};
+    }
+  }
+
+  Future<bool> salvarTimestampsAnotacoes(Map<String, int> timestamps) async {
+    try {
+      final file = await _arquivo('hub_anotacoes_meta.json');
+      await file.writeAsString(jsonEncode(timestamps));
+      return true;
+    } catch (e) {
+      debugPrint('Erro ao salvar metadados de anotações: $e');
+      return false;
+    }
+  }
 }
